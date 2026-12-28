@@ -1,0 +1,220 @@
+From 8c14a1573283db3b5fae9209adc19d9fcddba602 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:55 +0200
+Subject: [PATCH] mfd: max77854: add MAX77854 PMIC/charger MFD driver
+
+New MFD driver for the Maxim MAX77854 on hsi2c_1 (i2c 0x66), modeled
+on max77843.c/max77693.c:
+
+- 8-bit regmap for the top-level block (ID/rev logging at probe)
+- dummy i2c client at 0x69 (I2C_ADDR_CHG) with its own 8-bit regmap
+  for the charger block
+- MFD cell "max77854-charger" with of_compatible
+  "maxim,max77854-charger" for the charger child driver
+
+The MUIC block (i2c 0x25) stays userspace-accessed; the fuel gauge
+block (i2c 0x36) is a separate DT node probed by the max17042 driver.
+---
+ drivers/mfd/Kconfig          |  12 ++++
+ drivers/mfd/Makefile         |   1 +
+ drivers/mfd/max77854.c       | 120 +++++++++++++++++++++++++++++++++++
+ include/linux/mfd/max77854.h |  25 ++++++++
+ 4 files changed, 158 insertions(+)
+ create mode 100644 drivers/mfd/max77854.c
+ create mode 100644 include/linux/mfd/max77854.h
+
+diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
+index e4fd45724..63e0bdd42 100644
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -1048,6 +1048,18 @@ config MFD_MAX77759
+ 	  To compile this driver as a module, choose M here: the module will be
+ 	  called max77759.
+ 
++config MFD_MAX77854
++	tristate "Maxim MAX77854 PMIC/charger MFD"
++	depends on I2C
++	select MFD_CORE
++	select REGMAP_I2C
++	help
++	  Say yes here to add support for the Maxim MAX77854 PMIC/charger.
++	  The driver exposes the charger block (i2c 0x69) to child
++	  drivers through an MFD cell; the MUIC block (i2c 0x25) stays
++	  userspace-accessed and the fuel gauge block (i2c 0x36) is a
++	  separate DT node.
++
+ config MFD_MAX77843
+ 	bool "Maxim Semiconductor MAX77843 PMIC Support"
+ 	depends on I2C=y
+diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
+index 72d3944b0..95a70c7b2 100644
+--- a/drivers/mfd/Makefile
++++ b/drivers/mfd/Makefile
+@@ -177,6 +177,7 @@ obj-$(CONFIG_MFD_MAX77705)	+= max77705.o
+ obj-$(CONFIG_MFD_MAX77714)	+= max77714.o
+ obj-$(CONFIG_MFD_MAX77759)	+= max77759.o
+ obj-$(CONFIG_MFD_MAX77843)	+= max77843.o
++obj-$(CONFIG_MFD_MAX77854)	+= max77854.o
+ obj-$(CONFIG_MFD_MAX8907)	+= max8907.o
+ max8925-objs			:= max8925-core.o max8925-i2c.o
+ obj-$(CONFIG_MFD_MAX8925)	+= max8925.o
+diff --git a/drivers/mfd/max77854.c b/drivers/mfd/max77854.c
+new file mode 100644
+index 000000000..32a0f7387
+--- /dev/null
++++ b/drivers/mfd/max77854.c
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Maxim MAX77854 PMIC/charger MFD driver
++ *
++ * The MAX77854 top-level block (i2c 0x66) owns the charger block
++ * (i2c 0x69) and exposes it to child drivers through an MFD cell.
++ * The MUIC block (i2c 0x25) stays userspace-accessed (the Nura
++ * muic_usb() init code drives it); the fuel gauge block (i2c 0x36)
++ * is a separate DT node probed by the max17042 driver.
++ *
++ * Register layout follows the downstream Exynos 8890 vendor kernel
++ * (drivers/mfd/max77854.c, include/linux/mfd/max77854-private.h).
++ */
++
++#include <linux/i2c.h>
++#include <linux/mfd/core.h>
++#include <linux/mfd/max77854.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++
++#define MAX77854_REG_ID		0x00
++#define MAX77854_REG_REV	0x01
++
++#define I2C_ADDR_CHG		(0xD2 >> 1) /* 0x69 */
++
++static const struct regmap_config max77854_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xFF,
++};
++
++static const struct regmap_config max77854_charger_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xFF,
++};
++
++static const struct mfd_cell max77854_devs[] = {
++	{
++		.name = "max77854-charger",
++		.of_compatible = "maxim,max77854-charger",
++	},
++};
++
++static int max77854_i2c_probe(struct i2c_client *i2c)
++{
++	struct max77854 *max77854;
++	struct i2c_client *i2c_chg;
++	unsigned int id = 0, rev = 0;
++	int ret;
++
++	max77854 = devm_kzalloc(&i2c->dev, sizeof(*max77854), GFP_KERNEL);
++	if (!max77854)
++		return -ENOMEM;
++
++	max77854->dev = &i2c->dev;
++	max77854->i2c = i2c;
++
++	max77854->regmap = devm_regmap_init_i2c(i2c, &max77854_regmap_config);
++	if (IS_ERR(max77854->regmap))
++		return dev_err_probe(&i2c->dev, PTR_ERR(max77854->regmap),
++				      "failed to allocate regmap\n");
++
++	/* Log chip identification; do not fail on unexpected values. */
++	regmap_read(max77854->regmap, MAX77854_REG_ID, &id);
++	regmap_read(max77854->regmap, MAX77854_REG_REV, &rev);
++	dev_info(&i2c->dev, "device ID 0x%x rev 0x%x\n", id, rev);
++
++	/* Charger block lives at a separate i2c address (0x69). */
++	i2c_chg = devm_i2c_new_dummy_device(&i2c->dev, i2c->adapter,
++					    I2C_ADDR_CHG);
++	if (IS_ERR(i2c_chg))
++		return dev_err_probe(&i2c->dev, PTR_ERR(i2c_chg),
++				      "failed to create charger i2c client\n");
++
++	max77854->i2c_chg = i2c_chg;
++	max77854->regmap_chg = devm_regmap_init_i2c(i2c_chg,
++					&max77854_charger_regmap_config);
++	if (IS_ERR(max77854->regmap_chg))
++		return dev_err_probe(&i2c->dev, PTR_ERR(max77854->regmap_chg),
++				      "failed to allocate charger regmap\n");
++
++	i2c_set_clientdata(i2c, max77854);
++
++	ret = devm_mfd_add_devices(&i2c->dev, PLATFORM_DEVID_NONE,
++				   max77854_devs, ARRAY_SIZE(max77854_devs),
++				   NULL, 0, NULL);
++	if (ret)
++		return dev_err_probe(&i2c->dev, ret,
++				      "failed to add MFD devices\n");
++
++	return 0;
++}
++
++static const struct of_device_id max77854_i2c_of_match[] = {
++	{ .compatible = "maxim,max77854" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max77854_i2c_of_match);
++
++static const struct i2c_device_id max77854_i2c_id[] = {
++	{ "max77854", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, max77854_i2c_id);
++
++static struct i2c_driver max77854_i2c_driver = {
++	.driver = {
++		.name = "max77854",
++		.of_match_table = max77854_i2c_of_match,
++	},
++	.probe = max77854_i2c_probe,
++	.id_table = max77854_i2c_id,
++};
++module_i2c_driver(max77854_i2c_driver);
++
++MODULE_DESCRIPTION("Maxim MAX77854 PMIC/charger MFD driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/mfd/max77854.h b/include/linux/mfd/max77854.h
+new file mode 100644
+index 000000000..7dfbe72e4
+--- /dev/null
++++ b/include/linux/mfd/max77854.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Maxim MAX77854 PMIC/charger MFD - shared data
++ *
++ * The MAX77854 combines a top-level PMIC block (i2c 0x66), a MUIC
++ * block (i2c 0x25, accessed from userspace), a charger block
++ * (i2c 0x69) and a fuel gauge block (i2c 0x36). This header shares
++ * the MFD data between the MFD driver and its child drivers.
++ */
++#ifndef __LINUX_MFD_MAX77854_H
++#define __LINUX_MFD_MAX77854_H
++
++#include <linux/device.h>
++#include <linux/i2c.h>
++#include <linux/regmap.h>
++
++struct max77854 {
++	struct device *dev;
++	struct i2c_client *i2c;		/* top-level PMIC, addr 0x66 */
++	struct regmap *regmap;
++	struct i2c_client *i2c_chg;	/* charger block, addr 0x69 */
++	struct regmap *regmap_chg;
++};
++
++#endif /* __LINUX_MFD_MAX77854_H */
+-- 
+2.53.0
+

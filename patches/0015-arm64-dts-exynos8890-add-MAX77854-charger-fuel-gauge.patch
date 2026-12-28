@@ -1,0 +1,96 @@
+From b154e6ff0ddf30d5a4b95d01554da0a68bac5595 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:57 +0200
+Subject: [PATCH] arm64: dts: exynos8890: add MAX77854 charger/fuel gauge and
+ ADC nodes
+
+hero2lte.dts: replace the bare &hsi2c_1 enable with the full MAX77854
+description - pmic@66 (maxim,max77854) with the charger child node
+(maxim,max77854-charger, fast charge 2100 mA, input limit 500 mA,
+CV 4.35 V) and fuel-gauge@36 (maxim,max77849-battery probed by the
+existing max17042 driver, rsns 10 mohm, power-supplies link to the
+charger).
+
+SoC dtsi: add exynos_adc adc@13620000 (samsung,exynos8890-adc, SPI 423,
+PERIC0 PCLK_ADCIF clock, #io-channel-cells=1, status okay) for battery
+temperature raw reads.
+---
+ .../boot/dts/exynos/exynos8890-hero2lte.dts   | 33 +++++++++++++++++--
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi    | 10 ++++++
+ 2 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+index 0cd24a3e9..831a70360 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+@@ -26,9 +26,12 @@ chosen {
+ };
+ 
+ /*
+- * The MAX77854 (PMIC, charger, MUIC) at 0x66, its MUIC at 0x25. Mainline has
+- * no driver for it: the bus is enabled so userspace can reach the MUIC, whose
+- * switch S-Boot leaves open and which routes D+/D- to the AP's USB.
++ * The MAX77854 (PMIC, charger, MUIC) at 0x66 on hsi2c_1, its MUIC at 0x25,
++ * its charger block at 0x69 and its fuel gauge block at 0x36. The MUIC
++ * switch S-Boot leaves open and which routes D+/D- to the AP's USB stays
++ * userspace-accessed (see muic_usb() in the Nura initramfs); the charger
++ * and fuel gauge blocks are handled by the max77854 MFD/charger drivers
++ * and the max17042 fuel gauge driver.
+  */
+ &soc {
+ 	/*
+@@ -60,6 +63,30 @@ decon-vclk@13960000 {
+ 
+ &hsi2c_1 {
+ 	status = "okay";
++
++	max77854: pmic@66 {
++		compatible = "maxim,max77854";
++		reg = <0x66>;
++
++		max77854_charger: charger {
++			compatible = "maxim,max77854-charger";
++			maxim,fast-charge-current-microamp = <2100000>;
++			maxim,input-current-limit-microamp = <500000>;
++			maxim,charge-full-voltage-microvolt = <4350000>;
++		};
++	};
++
++	fuel-gauge@36 {
++		compatible = "maxim,max77849-battery";
++		reg = <0x36>;
++
++		maxim,rsns-microohm = <10000>;
++		maxim,cold-temp = <0>;
++		maxim,over-heat-temp = <600>;
++		maxim,over-volt = <4400>;
++
++		power-supplies = <&max77854_charger>;
++	};
+ };
+ 
+ &pmu_system_controller {
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index 515ab4d96..34449a77c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -165,6 +165,16 @@ soc: soc@0 {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+ 
++		exynos_adc: adc@13620000 {
++			compatible = "samsung,exynos8890-adc";
++			reg = <0x13620000 0x100>;
++			interrupts = <GIC_SPI 423 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PCLK_ADCIF>;
++			clock-names = "adc";
++			#io-channel-cells = <1>;
++			status = "okay";
++		};
++
+ 		chipid@10000000 {
+ 			compatible = "samsung,exynos8890-chipid",
+ 				     "samsung,exynos4210-chipid";
+-- 
+2.53.0
+

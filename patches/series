@@ -16,3 +16,10 @@
 0008-bluetooth-enable-BCM4359C0-on-Exynos-8890-UART1.patch
 0009-dt-bindings-net-bluetooth-brcm-add-brcm-bcm4359-bt.patch
 0010-arm64-dts-exynos8890-enable-UART1-and-add-BCM4359-bl.patch
+
+# 4. MAX77854 PMIC/charger + MAX17042 fuel gauge + Exynos 8890 ADC
+0011-mfd-max77854-add-MAX77854-PMIC-charger-MFD-driver.patch
+0012-power-supply-add-MAX77854-battery-charger-driver.patch
+0013-iio-adc-exynos-add-Exynos-8890-ADC-support.patch
+0014-dt-bindings-mfd-add-maxim-max77854.yaml.patch
+0015-arm64-dts-exynos8890-add-MAX77854-charger-fuel-gauge.patch

@@ -1,0 +1,8 @@
+# Battery / charger / fuel gauge (+ADC) additions for hero2lte.
+# Merge AFTER nura-m1.fragment + nura-wifi.fragment.
+#
+# EXYNOS_ADC / IIO / REGMAP_I2C / MFD_CORE / I2C are already =y in the
+# base config, so only the new driver symbols are listed here.
+CONFIG_MFD_MAX77854=y
+CONFIG_CHARGER_MAX77854=y
+CONFIG_BATTERY_MAX17042=y

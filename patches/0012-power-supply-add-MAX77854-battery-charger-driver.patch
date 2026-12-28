@@ -1,0 +1,640 @@
+From 32b56e33fcfec3dc51afc2042ca250c8c7aa3123 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:56 +0200
+Subject: [PATCH] power: supply: add MAX77854 battery charger driver
+
+New platform driver for the MAX77854 charger block (i2c 0x69 via the
+MFD's regmap_chg), ported from the downstream vendor kernel:
+
+- unlock sequence (CNFG_06 bits 3:2 = 0x03, retry with 20 ms delay)
+- init sequence: CNFG_01=0x38, CNFG_02 bits 7:6=0x40 + charge current
+  code (50 mA/code), CNFG_05 OCP=0x05, CNFG_03=0x38, CV voltage code
+  (CNFG_04 bits 5:0, 12.5 mV steps from 4.05 V), CNFG_12 thresholds
+  cleared + CHGINSEL, CNFG_07 FMBST, watchdog disabled (WDTEN clear)
+  with one WDTCLR kick, input current limit (CNFG_09 quotient/remainder
+  encoding), charging enabled (CNFG_00 CHG|BUCK)
+- power_supply registration (USB type) with STATUS, CHARGE_TYPE,
+  HEALTH, PRESENT, ONLINE, INPUT_CURRENT_LIMIT, CONSTANT_CHARGE_CURRENT
+  and VOLTAGE_MAX; fwnode set so the fuel gauge's power-supplies link
+  resolves.
+---
+ drivers/power/supply/Kconfig            |   6 +
+ drivers/power/supply/Makefile           |   1 +
+ drivers/power/supply/max77854_charger.c | 576 ++++++++++++++++++++++++
+ 3 files changed, 583 insertions(+)
+ create mode 100644 drivers/power/supply/max77854_charger.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index b89ef40df..d028b6cd7 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -630,6 +630,12 @@ config CHARGER_MAX77650
+ 	  Say Y to enable support for the battery charger control of MAX77650
+ 	  PMICs.
+ 
++config CHARGER_MAX77854
++	tristate "Maxim MAX77854 battery charger driver"
++	depends on MFD_MAX77854
++	help
++	  Say Y to enable support for the Maxim MAX77854 battery charger.
++
+ config CHARGER_MAX77693
+ 	tristate "Maxim MAX77693 battery charger driver"
+ 	depends on MFD_MAX77693
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..edc25da13 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -86,6 +86,7 @@ obj-$(CONFIG_CHARGER_MAX14577)	+= max14577_charger.o
+ obj-$(CONFIG_CHARGER_DETECTOR_MAX14656)	+= max14656_charger_detector.o
+ obj-$(CONFIG_CHARGER_MAX77650)	+= max77650-charger.o
+ obj-$(CONFIG_CHARGER_MAX77693)	+= max77693_charger.o
++obj-$(CONFIG_CHARGER_MAX77854)	+= max77854_charger.o
+ obj-$(CONFIG_CHARGER_MAX77705)	+= max77705_charger.o
+ obj-$(CONFIG_CHARGER_MAX77976)	+= max77976_charger.o
+ obj-$(CONFIG_CHARGER_MAX8971)	+= max8971_charger.o
+diff --git a/drivers/power/supply/max77854_charger.c b/drivers/power/supply/max77854_charger.c
+new file mode 100644
+index 000000000..ccd2b0c12
+--- /dev/null
++++ b/drivers/power/supply/max77854_charger.c
+@@ -0,0 +1,576 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Maxim MAX77854 battery charger driver
++ *
++ * Charger block of the MAX77854 PMIC (i2c 0x69, reached through the
++ * max77854 MFD's regmap_chg). Register layout and initialization
++ * sequence ported from the downstream Exynos 8890 vendor kernel
++ * (drivers/battery_v2/max77854_charger.c,
++ * include/linux/mfd/max77854-private.h).
++ */
++
++#include <linux/i2c.h>
++#include <linux/mfd/max77854.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++
++/* Charger block registers (vendor max77854-private.h) */
++#define MAX77854_CHG_REG_INT_OK		0xB2
++#define MAX77854_CHG_REG_DETAILS_00	0xB3
++#define MAX77854_CHG_REG_DETAILS_01	0xB4
++#define MAX77854_CHG_REG_CNFG_00	0xB7
++#define MAX77854_CHG_REG_CNFG_01	0xB8
++#define MAX77854_CHG_REG_CNFG_02	0xB9
++#define MAX77854_CHG_REG_CNFG_03	0xBA
++#define MAX77854_CHG_REG_CNFG_04	0xBB
++#define MAX77854_CHG_REG_CNFG_05	0xBC
++#define MAX77854_CHG_REG_CNFG_06	0xBD
++#define MAX77854_CHG_REG_CNFG_07	0xBE
++#define MAX77854_CHG_REG_CNFG_09	0xC0
++#define MAX77854_CHG_REG_CNFG_12	0xC3
++
++#define CHGIN_OK			BIT(6)
++#define CHGIN_DTLS_MASK			(0x3 << 5)
++#define CHGIN_DTLS_SHIFT		5
++#define CHG_DTLS_MASK			0x0F
++#define BAT_DTLS_MASK			(0x7 << 4)
++#define BAT_DTLS_SHIFT			4
++
++#define CNFG_00_BUCK			BIT(2)
++#define CNFG_00_CHG			BIT(0)
++#define CNFG_00_WDTEN			BIT(4)
++#define CNFG_06_UNLOCK_MASK		0x0C
++#define CNFG_06_UNLOCK_VAL		(0x03 << 2)
++#define CNFG_06_WDTCLR			BIT(0)
++#define CNFG_07_FMBST			BIT(2)
++#define CNFG_02_CHG_CC_MASK		0x3F
++#define CNFG_04_CV_MASK			0x3F
++#define CNFG_05_OCP_MASK		0x07
++#define CNFG_09_INPUT_LIMIT_MASK	0x7F
++#define CNFG_12_REG_THRESH_MASK		(0xF << 1)
++#define CNFG_12_CHGINSEL		BIT(5)
++
++/* Defaults matching the bootloader state verified on hardware */
++#define MAX77854_DEFAULT_FAST_CHARGE_MA	2100
++#define MAX77854_DEFAULT_INPUT_LIMIT_MA	500
++#define MAX77854_DEFAULT_FLOAT_UV	4350000
++
++#define MAX77854_FAST_CHARGE_MIN_MA	0
++#define MAX77854_FAST_CHARGE_MAX_MA	3150
++#define MAX77854_INPUT_LIMIT_MIN_MA	0
++#define MAX77854_INPUT_LIMIT_MAX_MA	4000
++#define MAX77854_FLOAT_VOLTAGE_MIN_UV	4050000
++#define MAX77854_FLOAT_VOLTAGE_MAX_UV	4500000
++
++struct max77854_charger {
++	struct device *dev;
++	struct max77854 *mfd;
++	struct regmap *regmap;		/* charger block regmap (i2c 0x69) */
++	struct power_supply *psy;
++	int fast_charge_ma;
++	int input_limit_ma;
++	int float_voltage_uv;
++};
++
++static int max77854_charger_unlock(struct max77854_charger *chg)
++{
++	unsigned int val;
++	int retry;
++
++	for (retry = 0; retry < 10; retry++) {
++		if (regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_06, &val))
++			return -EIO;
++		if ((val & CNFG_06_UNLOCK_MASK) == CNFG_06_UNLOCK_VAL)
++			return 0;
++		regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_06,
++				   CNFG_06_UNLOCK_MASK, CNFG_06_UNLOCK_VAL);
++		msleep(20);
++	}
++
++	dev_err(chg->dev, "charger unlock failed (CNFG_06=0x%02x)\n", val);
++	return -ETIMEDOUT;
++}
++
++static int max77854_charger_set_input_limit(struct max77854_charger *chg,
++					    int input_limit_ma)
++{
++	unsigned int val;
++	int quotient, remainder;
++
++	input_limit_ma = clamp(input_limit_ma,
++			       MAX77854_INPUT_LIMIT_MIN_MA,
++			       MAX77854_INPUT_LIMIT_MAX_MA);
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_09, &val))
++		return -EIO;
++
++	val &= ~CNFG_09_INPUT_LIMIT_MASK;
++
++	if (!input_limit_ma)
++		return regmap_write(chg->regmap, MAX77854_CHG_REG_CNFG_09, val);
++
++	quotient = input_limit_ma / 100;
++	remainder = input_limit_ma % 100;
++	if (remainder >= 67)
++		val |= (quotient * 3) + 2;
++	else if (remainder >= 33)
++		val |= (quotient * 3) + 1;
++	else
++		val |= quotient * 3;
++
++	return regmap_write(chg->regmap, MAX77854_CHG_REG_CNFG_09, val);
++}
++
++static int max77854_charger_get_input_limit(struct max77854_charger *chg)
++{
++	unsigned int val;
++	int quotient, remainder;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_09, &val))
++		return -EIO;
++
++	val &= CNFG_09_INPUT_LIMIT_MASK;
++	if (val <= 0x3)
++		return 100000;		/* 100 mA */
++	if (val >= 0x78)
++		return 4000000;		/* 4000 mA */
++
++	quotient = val / 3;
++	remainder = val % 3;
++	if (remainder == 1)
++		return (quotient * 100 + 33) * 1000;
++	if (remainder == 2)
++		return (quotient * 100 + 67) * 1000;
++	return quotient * 100000;
++}
++
++static int max77854_charger_set_fast_charge(struct max77854_charger *chg,
++					    int fast_charge_ma)
++{
++	fast_charge_ma = clamp(fast_charge_ma,
++			       MAX77854_FAST_CHARGE_MIN_MA,
++			       MAX77854_FAST_CHARGE_MAX_MA);
++
++	/* CNFG_02 bits 5:0 = charge current code (50 mA per code) */
++	return regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_02,
++				   CNFG_02_CHG_CC_MASK,
++				   fast_charge_ma / 50);
++}
++
++static int max77854_charger_get_fast_charge(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_02, &val))
++		return -EIO;
++
++	val &= CNFG_02_CHG_CC_MASK;
++	if (val <= 0x2)
++		return 100000;		/* 100 mA */
++	return val * 50000;		/* 50 mA per code */
++}
++
++static int max77854_charger_set_float_voltage(struct max77854_charger *chg,
++					      int float_voltage_uv)
++{
++	unsigned int code;
++
++	float_voltage_uv = clamp(float_voltage_uv,
++				 MAX77854_FLOAT_VOLTAGE_MIN_UV,
++				 MAX77854_FLOAT_VOLTAGE_MAX_UV);
++
++	if (float_voltage_uv <= 4050000)
++		code = 0;
++	else if (float_voltage_uv >= 4500000)
++		code = 0x24;
++	else
++		code = (float_voltage_uv - 4050000) / 12500;
++
++	/* CNFG_04 bits 5:0 = CV code, preserve MINVSYS bits 7:6 */
++	return regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_04,
++				   CNFG_04_CV_MASK, code);
++}
++
++static int max77854_charger_get_float_voltage(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_04, &val))
++		return -EIO;
++
++	val &= CNFG_04_CV_MASK;
++	return 4050000 + val * 12500;
++}
++
++static int max77854_charger_initialize(struct max77854_charger *chg)
++{
++	struct device *dev = chg->dev;
++	unsigned int val, val2, val3, val4;
++	int ret;
++
++	/* Unlock charger setting protect (CNFG_06 bits 3:2 = 0x03) */
++	ret = max77854_charger_unlock(chg);
++	if (ret)
++		return ret;
++
++	/* Fast charge timer / restart threshold / pre-qual disabled */
++	ret = regmap_write(chg->regmap, MAX77854_CHG_REG_CNFG_01, 0x38);
++	if (ret)
++		return ret;
++
++	/* Preserve bits 7:6 (0x40) */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_02,
++				 0xC0, 0x40);
++	if (ret)
++		return ret;
++	ret = max77854_charger_set_fast_charge(chg, chg->fast_charge_ma);
++	if (ret)
++		return ret;
++
++	/* BAT->SYS OCP 5.00 A */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_05,
++				 CNFG_05_OCP_MASK, 0x05);
++	if (ret)
++		return ret;
++
++	/* Top-off current 150 mA, top-off timer 70 min */
++	ret = regmap_write(chg->regmap, MAX77854_CHG_REG_CNFG_03, 0x38);
++	if (ret)
++		return ret;
++
++	/* Float (CV) voltage, preserve MINVSYS bits 7:6 */
++	ret = max77854_charger_set_float_voltage(chg,
++						 chg->float_voltage_uv);
++	if (ret)
++		return ret;
++
++	/* VCHGIN/WCIN regulation thresholds cleared, CHGINSEL = wired */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_12,
++				 CNFG_12_REG_THRESH_MASK | CNFG_12_CHGINSEL,
++				 CNFG_12_CHGINSEL);
++	if (ret)
++		return ret;
++
++	/* Boost mode possible (FMBST) */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_07,
++				 CNFG_07_FMBST, CNFG_07_FMBST);
++	if (ret)
++		return ret;
++
++	/* Watchdog disabled (WDTEN clear), kick WDTCLR once */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_00,
++				 CNFG_00_WDTEN, 0);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_06,
++				 CNFG_06_WDTCLR, CNFG_06_WDTCLR);
++	if (ret)
++		return ret;
++
++	/* Input current limit from DT */
++	ret = max77854_charger_set_input_limit(chg, chg->input_limit_ma);
++	if (ret)
++		return ret;
++
++	/* Enable charging: CHG + BUCK, preserve the rest of CNFG_00 */
++	ret = regmap_update_bits(chg->regmap, MAX77854_CHG_REG_CNFG_00,
++				 CNFG_00_CHG | CNFG_00_BUCK,
++				 CNFG_00_CHG | CNFG_00_BUCK);
++	if (ret)
++		return ret;
++
++	/* Log the resulting configuration for bring-up verification */
++	regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_00, &val);
++	regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_02, &val2);
++	regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_04, &val3);
++	regmap_read(chg->regmap, MAX77854_CHG_REG_CNFG_09, &val4);
++	dev_info(dev, "CNFG_00=0x%02x CNFG_02=0x%02x CNFG_04=0x%02x CNFG_09=0x%02x\n",
++		 val, val2, val3, val4);
++
++	return 0;
++}
++
++static int max77854_charger_get_status(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_DETAILS_01, &val))
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++
++	switch (val & CHG_DTLS_MASK) {
++	case 0x00:
++	case 0x01:
++	case 0x02:
++		return POWER_SUPPLY_STATUS_CHARGING;
++	case 0x03:
++	case 0x04:
++		return POWER_SUPPLY_STATUS_FULL;
++	case 0x05:
++	case 0x06:
++	case 0x07:
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	case 0x08:
++	case 0x0A:
++	case 0x0B:
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++	default:
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++	}
++}
++
++static int max77854_charger_get_health(struct max77854_charger *chg)
++{
++	unsigned int val, vbus;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_DETAILS_01, &val))
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++
++	switch ((val & BAT_DTLS_MASK) >> BAT_DTLS_SHIFT) {
++	case 0x00:
++		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	case 0x01:
++	case 0x03:
++	case 0x04:
++		break;	/* GOOD */
++	case 0x02:
++		return POWER_SUPPLY_HEALTH_DEAD;
++	case 0x05:
++		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++	default:
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++	}
++
++	/* VBUS over-voltage has higher priority (CHGIN_DTLS == 2) */
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_DETAILS_00, &vbus))
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++	if (((vbus & CHGIN_DTLS_MASK) >> CHGIN_DTLS_SHIFT) == 0x02)
++		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++
++	return POWER_SUPPLY_HEALTH_GOOD;
++}
++
++static int max77854_charger_get_online(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	/* VBUS valid: CHGIN_DTLS == 3 (DETAILS_00 bits 6:5) */
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_DETAILS_00, &val))
++		return 0;
++	if (((val & CHGIN_DTLS_MASK) >> CHGIN_DTLS_SHIFT) == 0x03)
++		return 1;
++
++	/* Fall back to the CHGIN_OK interrupt status bit */
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_INT_OK, &val))
++		return 0;
++	return !!(val & CHGIN_OK);
++}
++
++static int max77854_charger_get_present(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_INT_OK, &val))
++		return 0;
++	return !!(val & CHGIN_OK);
++}
++
++static int max77854_charger_get_charge_type(struct max77854_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77854_CHG_REG_DETAILS_01, &val))
++		return POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
++
++	switch (val & CHG_DTLS_MASK) {
++	case 0x00:
++		return POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
++	case 0x01:
++	case 0x02:
++		return POWER_SUPPLY_CHARGE_TYPE_FAST;
++	default:
++		return POWER_SUPPLY_CHARGE_TYPE_NONE;
++	}
++}
++
++static int max77854_charger_set_property(struct power_supply *psy,
++					 enum power_supply_property psp,
++					 const union power_supply_propval *val)
++{
++	struct max77854_charger *chg = power_supply_get_drvdata(psy);
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		chg->input_limit_ma = val->intval / 1000;
++		ret = max77854_charger_set_input_limit(chg, chg->input_limit_ma);
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		chg->fast_charge_ma = val->intval / 1000;
++		ret = max77854_charger_set_fast_charge(chg, chg->fast_charge_ma);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	if (!ret)
++		power_supply_changed(chg->psy);
++	return ret;
++}
++
++static int max77854_charger_get_property(struct power_supply *psy,
++					 enum power_supply_property psp,
++					 union power_supply_propval *val)
++{
++	struct max77854_charger *chg = power_supply_get_drvdata(psy);
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = max77854_charger_get_status(chg);
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = max77854_charger_get_present(chg);
++		break;
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = max77854_charger_get_online(chg);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		val->intval = max77854_charger_get_charge_type(chg);
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = max77854_charger_get_health(chg);
++		break;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = max77854_charger_get_input_limit(chg);
++		if (ret < 0)
++			return ret;
++		val->intval = ret;
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		ret = max77854_charger_get_fast_charge(chg);
++		if (ret < 0)
++			return ret;
++		val->intval = ret;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++		ret = max77854_charger_get_float_voltage(chg);
++		if (ret < 0)
++			return ret;
++		val->intval = ret;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static enum power_supply_property max77854_charger_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX,
++};
++
++static const struct power_supply_desc max77854_charger_desc = {
++	.name = "max77854-charger",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.properties = max77854_charger_props,
++	.num_properties = ARRAY_SIZE(max77854_charger_props),
++	.get_property = max77854_charger_get_property,
++	.set_property = max77854_charger_set_property,
++};
++
++static int max77854_charger_parse_dt(struct max77854_charger *chg)
++{
++	struct device *dev = chg->dev;
++	u32 val;
++
++	if (!device_property_read_u32(dev, "maxim,fast-charge-current-microamp",
++				      &val))
++		chg->fast_charge_ma = clamp(val / 1000,
++					    MAX77854_FAST_CHARGE_MIN_MA,
++					    MAX77854_FAST_CHARGE_MAX_MA);
++	else
++		chg->fast_charge_ma = MAX77854_DEFAULT_FAST_CHARGE_MA;
++
++	if (!device_property_read_u32(dev, "maxim,input-current-limit-microamp",
++				      &val))
++		chg->input_limit_ma = clamp(val / 1000,
++					    MAX77854_INPUT_LIMIT_MIN_MA,
++					    MAX77854_INPUT_LIMIT_MAX_MA);
++	else
++		chg->input_limit_ma = MAX77854_DEFAULT_INPUT_LIMIT_MA;
++
++	if (!device_property_read_u32(dev, "maxim,charge-full-voltage-microvolt",
++				      &val))
++		chg->float_voltage_uv = clamp(val,
++					      MAX77854_FLOAT_VOLTAGE_MIN_UV,
++					      MAX77854_FLOAT_VOLTAGE_MAX_UV);
++	else
++		chg->float_voltage_uv = MAX77854_DEFAULT_FLOAT_UV;
++
++	return 0;
++}
++
++static int max77854_charger_probe(struct platform_device *pdev)
++{
++	struct max77854 *mfd = dev_get_drvdata(pdev->dev.parent);
++	struct max77854_charger *chg;
++	struct power_supply_config psy_cfg = {};
++	int ret;
++
++	chg = devm_kzalloc(&pdev->dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++
++	chg->dev = &pdev->dev;
++	chg->mfd = mfd;
++	chg->regmap = mfd->regmap_chg;
++
++	ret = max77854_charger_parse_dt(chg);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, chg);
++
++	ret = max77854_charger_initialize(chg);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				      "charger initialization failed\n");
++
++	psy_cfg.drv_data = chg;
++	psy_cfg.fwnode = dev_fwnode(&pdev->dev);
++	chg->psy = devm_power_supply_register(&pdev->dev,
++					      &max77854_charger_desc, &psy_cfg);
++	if (IS_ERR(chg->psy))
++		return dev_err_probe(&pdev->dev, PTR_ERR(chg->psy),
++				      "failed to register power supply\n");
++
++	return 0;
++}
++
++static const struct of_device_id max77854_charger_of_match[] = {
++	{ .compatible = "maxim,max77854-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max77854_charger_of_match);
++
++static struct platform_driver max77854_charger_driver = {
++	.driver = {
++		.name = "max77854-charger",
++		.of_match_table = max77854_charger_of_match,
++	},
++	.probe = max77854_charger_probe,
++};
++module_platform_driver(max77854_charger_driver);
++
++MODULE_DESCRIPTION("Maxim MAX77854 battery charger driver");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+
