@@ -1,0 +1,9 @@
+#!/sbin/openrc-run
+description="Blank the OLED framebuffer when the console blanks"
+
+command="/usr/local/bin/fb-blank-watcher"
+supervisor="supervise-daemon"
+
+depend() {
+    after bootmisc
+}

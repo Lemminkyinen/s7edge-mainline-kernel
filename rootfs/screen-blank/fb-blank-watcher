@@ -1,0 +1,21 @@
+#!/bin/sh
+# Watch /sys/class/graphics/fb0/blank and zero /dev/fb0 when the console blanks.
+# On the Galaxy S7 edge's AMOLED panel running simpledrm, all-zero pixels turn
+# completely off; on unblank, fbcon redraws the console normally.
+
+FB=/dev/fb0
+BLANK=/sys/class/graphics/fb0/blank
+last=""
+
+while :; do
+    b=$(cat "$BLANK" 2>/dev/null)
+    if [ -n "$b" ] && [ "$b" != "0" ] && [ "$b" != "$last" ]; then
+        stride=$(cat /sys/class/graphics/fb0/stride 2>/dev/null)
+        height=$(cut -d, -f2 /sys/class/graphics/fb0/virtual_size 2>/dev/null)
+        [ -n "$stride" ] || stride=5760
+        [ -n "$height" ] || height=2560
+        dd if=/dev/zero of="$FB" bs="$stride" count="$height" 2>/dev/null || true
+    fi
+    last=$b
+    sleep 1
+done
