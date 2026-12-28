@@ -22,17 +22,17 @@ Hardware-verified on an SM-G935F (`hero2lte`) running `7.3.0-nura-hero2lte-m1`:
 
 | Subsystem | Status | Notes |
 |---|---|---|
-| CPU (8 cores) | Working | All 4× Mongoose M1 big + 4× Cortex-A53 cores online with M1 TLB/TTBR1 errata workarounds |
-| GPU (Mali-T880) | Working | Mainline `panfrost` (`renderD128`), fixed 455 MHz clock |
+| CPU (8 cores + DVFS) | Working | All 4× Mongoose M1 big (728–1872 MHz) + 4× Cortex-A53 (442–1586 MHz) with `schedutil`, M1 TLB/TTBR1 errata workarounds, and passive thermal cooling |
+| GPU (Mali-T880 + DVFS) | Working | Mainline `panfrost` (`renderD128`), `simple_ondemand` devfreq 260–650 MHz @ 700–800 mV + passive thermal cooling |
+| Thermal sensors | Working | Exynos 8890 TMU (4 SoC zones: `cpu-big`, `cpu-little`, `gpu`, `isp`) + ADC battery & charger thermistors (`hwmon1`–`hwmon7`) |
+| Display, sleep & backlight | Working | `simpledrm` 60 Hz framebuffer with hardware MIPI DSI DCS `DISPLAY_OFF`/`SLEEP_IN` (~131 mA saved on blank) and `/sys/class/backlight/panel` S6E3HF4 AOR dimming |
+| RTC & wakealarm | Working | `s2mps16-rtc` with fixed PMIC IRQ base & `gpa3-6` GPIO; `hwclock --hctosys` and `wakealarm` IRQs work natively |
 | Wi-Fi (BCM4359) | Working | Exynos 8890 PCIe0 driver + `brcmfmac`, 2.4/5 GHz (firmware packed into initramfs) |
 | Bluetooth (BCM4359C0) | Working | Exynos 8890 UART1 + `hci_bcm` serdev, `hci0` with `BCM4359C0.hcd` loaded |
 | Battery & charger | Working | MAX77854 MFD/charger driver (writable current limits), mainline `max17042` fuel gauge, Exynos 8890 ADC |
-| Display & screen sleep | Partial | `simpledrm` 60 Hz framebuffer; AMOLED screen-blanking OpenRC service powers pixels off on idle |
 | Storage, USB, input | Working | UFS, microSD, buttons, touchscreen (`s6sa552`), USB gadget networking via MAX77854 MUIC switch |
 | Swap | Working | `zram` with `zstd` compression |
-| CPU/GPU DVFS & thermal | Not yet | Fixed bootloader/assigned clocks; Exynos 8890 APM/TMU drivers not ported yet |
-| Native display / backlight | Not yet | No mainline DECON/DSI panel or `/sys/class/backlight` driver yet |
-| RTC alarm IRQ / audio / modem / camera | Not yet | RTC timekeeping works at boot; wakealarm IRQ, audio, cellular, and cameras not implemented |
+| Audio / modem / camera | Not yet | Speakers/mic, cellular modem, and cameras not implemented yet |
 
 ## Quick start
 
@@ -98,17 +98,17 @@ Outputs land in `out/`: `boot-7.3.0-nura-hero2lte-m1.img`,
 The script installs `/lib/modules/7.3.0-nura-hero2lte-m1`, writes `BOOT`, and
 verifies the SHA-256 readback before telling you to reboot.
 
-### 5. Apply Nura / OpenRC runtime fixes
+### 5. Optional Nura / OpenRC runtime cleanup
 
-Once booted on mainline 7.3, apply the userspace fixes in [`rootfs/`](rootfs/):
+With the current patch series (`0017`–`0027`), hardware AMOLED display sleep,
+`/sys/class/backlight/panel`, and `s2mps16-rtc` IRQs (`hwclock --hctosys`) all
+work natively in the kernel — no userspace workarounds are needed for new
+builds.
 
-- [`rootfs/openrc-fixes.sh`](rootfs/openrc-fixes.sh) — disables redundant
-  `hwclock --hctosys` (the kernel already sets system time from `rtc0`) and
-  removes stale `backlight` service state.
-- [`rootfs/screen-blank/install.sh`](rootfs/screen-blank/install.sh) — stops
-  legacy `msm-fb-refresher` and installs an OpenRC `screen-blank` watcher that
-  zeros `/dev/fb0` when the console blanks so the AMOLED panel turns completely
-  black on idle (preventing burn-in and saving power).
+If you are upgrading from an older postmarketOS/Nura image, make sure the
+legacy `msm-fb-refresher` service is stopped and removed (`rc-update del
+msm-fb-refresher boot`). The legacy scripts under [`rootfs/`](rootfs/) remain
+available for older kernel builds.
 
 ## Helpful tips
 
@@ -118,8 +118,10 @@ Once booted on mainline 7.3, apply the userspace fixes in [`rootfs/`](rootfs/):
   ```sh
   echo 1500000 | sudo tee /sys/class/power_supply/max77854-charger/input_current_limit
   ```
-- **Screen wake**: press a hardware key or run
-  `echo 0 | sudo tee /sys/class/graphics/fb0/blank` over SSH.
+- **Display sleep & backlight**: blanking the console puts the AMOLED panel
+  into hardware `DISPLAY_OFF` + `SLEEP_IN`; press a hardware key or run
+  `echo 0 | sudo tee /sys/class/graphics/fb0/blank` to wake it. Adjust panel
+  brightness via `/sys/class/backlight/panel/brightness` (`0`–`2520`).
 - **Avoid holding keys during boot**: holding Volume Up drops Nura's initramfs
   into the USB telnet debug shell.
 

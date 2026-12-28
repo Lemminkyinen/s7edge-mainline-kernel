@@ -1,7 +1,15 @@
 # Nura / OpenRC Runtime Fixes
 
+> [!NOTE]
+> With patches `0017`–`0024` applied, hardware AMOLED display sleep,
+> `/sys/class/backlight/panel`, and `s2mps16-rtc` IRQs (`hwclock --hctosys`)
+> work natively in the kernel. The scripts below are **only needed for older
+> kernel builds** (prior to `0017`). On current builds, simply ensure legacy
+> `msm-fb-refresher` is disabled (`sudo rc-service msm-fb-refresher stop &&
+> sudo rc-update del msm-fb-refresher boot`).
+
 Userspace fixes to apply on a Galaxy S7 edge (`hero2lte`) running Nura /
-postmarketOS with the mainline 7.3 kernel.
+postmarketOS with earlier mainline 7.3 builds.
 
 ## 1. Boot-time service fixes (`openrc-fixes.sh`)
 
