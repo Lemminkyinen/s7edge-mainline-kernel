@@ -100,7 +100,7 @@ verifies the SHA-256 readback before telling you to reboot.
 
 ### 5. Optional Nura / OpenRC runtime cleanup
 
-With the current patch series (`0017`–`0028`), hardware AMOLED display blank/wake,
+With the current patch series (`0017`–`0029`), hardware AMOLED display blank/wake,
 `/sys/class/backlight/panel`, and `s2mps16-rtc` IRQs (`hwclock --hctosys`) all
 work natively in the kernel — no userspace workarounds are needed for new
 builds.

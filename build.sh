@@ -55,7 +55,7 @@ if [[ ! -d "$LINUX_DIR/.git" ]]; then
     echo "==> Cloning base kernel ($REPO @ $COMMIT)"
     git clone --depth 5 "$REPO" "$LINUX_DIR"
     git -C "$LINUX_DIR" checkout -q "$COMMIT"
-    echo "==> Applying patch series (16 patches)"
+    echo "==> Applying patch series ($(ls "$ROOT"/patches/0*.patch | wc -l) patches)"
     git -C "$LINUX_DIR" \
         -c user.name="s7edge-builder" \
         -c user.email="s7edge-builder@localhost" \

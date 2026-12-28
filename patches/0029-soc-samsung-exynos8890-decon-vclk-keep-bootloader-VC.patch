@@ -1,0 +1,65 @@
+From 03287c6988410cb931aec8841573bfd5824bde7e Mon Sep 17 00:00:00 2001
+From: Lemminkyinen <jarpe2@hotmail.fi>
+Date: Mon, 28 Dec 2026 20:33:23 +0200
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: keep bootloader VCLK
+ when already at 60 Hz
+
+On Galaxy S7 edge (hero2lte), S-Boot already runs DECON0 VCLK0 at 60 Hz
+from parent 2 (mout_disp0_phyclk_mipidphy0_bitclkdiv2_user). Switching
+vclk_mux unconditionally to parent 1 (DISP_PLL) at switch-delay-ms without
+reconfiguring CLK_CON_DIV_SCLK_DECON0_VCLK0 causes a top-row glitch bar
+and freezes panel GRAM updates.
+
+Sample DECON_FRAME_ID over 200 ms before switching: if the panel is
+blanked, defer by 5 s; if at least 9 frames already elapsed (~60 Hz vs
+~6 frames at 30 Hz), keep the bootloader VCLK and leave the recovery
+watcher disabled. If waiting for a transfer end times out on a 30 Hz
+panel, abort the switch rather than switching blindly mid-transfer.
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 27 +++++++++++++++------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 5b8845853..72e66b602 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -320,16 +320,29 @@ static void decon_vclk_switch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, switch_work.work);
+ 	struct device *dev = dv->dev;
+-	u32 frame;
++	u32 frame, frames;
+ 	int ret;
+ 
+ 	mutex_lock(&decon_panel_lock);
+-	if (dv->panel_on) {
+-		ret = decon_wait_transfer_end(dv);
+-		if (ret) {
+-			/* DECON isn't running: switching can't catch it mid-transfer */
+-			dev_info(dev, "no transfer to the panel seen\n");
+-		}
++	if (!dv->panel_on) {
++		mutex_unlock(&decon_panel_lock);
++		schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(5000));
++		return;
++	}
++	frame = readl(dv->regs + DECON_FRAME_ID);
++	msleep(200);
++	frames = readl(dv->regs + DECON_FRAME_ID) - frame;
++	if (frames >= 9) {
++		dev_info(dev, "already at %u frames in 200 ms; keeping bootloader VCLK\n",
++			 frames);
++		mutex_unlock(&decon_panel_lock);
++		return;
++	}
++	ret = decon_wait_transfer_end(dv);
++	if (ret) {
++		dev_warn(dev, "no transfer end seen; skipping VCLK switch\n");
++		mutex_unlock(&decon_panel_lock);
++		return;
+ 	}
+ 	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+ 	if (ret) {
+-- 
+2.53.0
+
