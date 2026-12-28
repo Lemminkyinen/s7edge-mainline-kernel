@@ -1,0 +1,394 @@
+From b0451dab0246dd78ec5e3638c72f7a1eaf73ae19 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 18:56:37 +0200
+Subject: [PATCH 18/27] soc: samsung: exynos8890-decon-vclk: add panel
+ sleep/wake and backlight control
+
+---
+ drivers/gpu/drm/sysfb/simpledrm.c           |  20 +-
+ drivers/soc/samsung/Kconfig                 |   1 +
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 209 ++++++++++++++++++--
+ include/soc/samsung/exynos8890-decon.h      |  13 ++
+ 4 files changed, 231 insertions(+), 12 deletions(-)
+ create mode 100644 include/soc/samsung/exynos8890-decon.h
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index fa1ac358d..8a33d6f69 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -13,6 +13,8 @@
+ #include <linux/pm_domain.h>
+ #include <linux/regulator/consumer.h>
+ 
++#include <soc/samsung/exynos8890-decon.h>
++
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_state_helper.h>
+@@ -585,9 +587,25 @@ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
+ 	.destroy = drm_plane_cleanup,
+ };
+ 
++static void simpledrm_crtc_helper_atomic_enable(struct drm_crtc *crtc,
++						struct drm_atomic_commit *state)
++{
++	exynos8890_decon_panel_power(true);
++	drm_crtc_vblank_atomic_enable(crtc, state);
++}
++
++static void simpledrm_crtc_helper_atomic_disable(struct drm_crtc *crtc,
++						 struct drm_atomic_commit *state)
++{
++	drm_crtc_vblank_atomic_disable(crtc, state);
++	exynos8890_decon_panel_power(false);
++}
++
+ static const struct drm_crtc_helper_funcs simpledrm_crtc_helper_funcs = {
+ 	DRM_SYSFB_CRTC_HELPER_FUNCS,
+-	DRM_CRTC_HELPER_VBLANK_FUNCS,
++	.atomic_flush = drm_crtc_vblank_atomic_flush,
++	.atomic_enable = simpledrm_crtc_helper_atomic_enable,
++	.atomic_disable = simpledrm_crtc_helper_atomic_disable,
+ };
+ 
+ static const struct drm_crtc_funcs simpledrm_crtc_funcs = {
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index c217e900e..76098a594 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -27,6 +27,7 @@ config EXYNOS8890_DECON_VCLK
+ 	bool "Exynos8890 DECON video clock"
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+ 	depends on COMMON_CLK
++	select BACKLIGHT_CLASS_DEVICE
+ 	help
+ 	  Run the Exynos8890 display controller's video clock from DISP_PLL
+ 	  instead of the oscillator the bootloader leaves it on, switching
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index b90fa2aa8..836cc377b 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -21,16 +21,21 @@
+  * GPU's outstanding requests; do the same before switching.
+  */
+ 
++#include <linux/backlight.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
++#include <linux/export.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/ktime.h>
+ #include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/workqueue.h>
+ 
++#include <soc/samsung/exynos8890-decon.h>
++
+ #define DECON_DISPIF_LINE_COUNT		0x008c
+ #define DECON_LINE_COUNT_MASK		0xffff
+ #define DECON_FRAME_ID			0x02a0
+@@ -109,12 +114,18 @@ struct decon_vclk {
+ 	struct clk *pll_mux;
+ 	struct delayed_work watch;
+ 	struct delayed_work switch_work;
++	struct backlight_device *bl;
+ 	u32 frame;
+ 	u32 switch_delay_ms;
+ 	unsigned int recoveries;
+ 	unsigned int failed;
++	bool panel_on;
++	bool vclk_switched;
+ };
+ 
++static DEFINE_MUTEX(decon_panel_lock);
++static struct decon_vclk *decon_vclk_dev;
++
+ /*
+  * The panel watchdog. With the faster VCLK the panel sometimes leaves
+  * 60 Hz a few seconds into boot: its TE drops to 30 Hz, or stops and
+@@ -125,10 +136,17 @@ struct decon_vclk {
+  */
+ #define DSIM_INTSRC			0x0034
+ #define DSIM_INTSRC_SFR_PH_FIFO_EMPTY	BIT(28)
++#define DSIM_INTSRC_SFR_PL_FIFO_EMPTY	BIT(29)
+ #define DSIM_PKTHDR			0x003c
++#define DSIM_PAYLOAD			0x0040
+ 
+ #define MIPI_DSI_DCS_SHORT_WRITE	0x05
+ #define MIPI_DSI_DCS_SHORT_WRITE_PARAM	0x15
++#define MIPI_DSI_DCS_LONG_WRITE		0x39
++
++#define S6E3HF4_AOR_BRIGHTEST		0x00c
++#define S6E3HF4_AOR_DIMMEST		0x9e4
++#define S6E3HF4_MAX_BRIGHTNESS		(S6E3HF4_AOR_DIMMEST - S6E3HF4_AOR_BRIGHTEST)
+ 
+ #define WATCH_PERIOD_MS			500
+ #define WATCH_MIN_FRAMES		20	/* of 30 in 500 ms at 60 Hz */
+@@ -144,6 +162,87 @@ static int dsim_dcs(struct decon_vclk *dv, u8 di, u8 cmd, u8 param)
+ 				  val & DSIM_INTSRC_SFR_PH_FIFO_EMPTY, 100, 20000);
+ }
+ 
++static int dsim_write_long(struct decon_vclk *dv, const u8 *buf, size_t len)
++{
++	u32 val;
++	size_t i;
++
++	if (len == 1)
++		return dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, buf[0], 0);
++	if (len == 2)
++		return dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, buf[0], buf[1]);
++
++	writel(DSIM_INTSRC_SFR_PH_FIFO_EMPTY | DSIM_INTSRC_SFR_PL_FIFO_EMPTY,
++	       dv->dsim + DSIM_INTSRC);
++	for (i = 0; i < len; i += 4) {
++		u32 payload = 0;
++		size_t remaining = len - i;
++		size_t n = min_t(size_t, remaining, 4);
++
++		for (size_t j = 0; j < n; j++)
++			payload |= (u32)buf[i + j] << (j * 8);
++		writel(payload, dv->dsim + DSIM_PAYLOAD);
++	}
++	writel(MIPI_DSI_DCS_LONG_WRITE | (len & 0xff) << 8 |
++	       (len >> 8) << 16, dv->dsim + DSIM_PKTHDR);
++	return readl_poll_timeout(dv->dsim + DSIM_INTSRC, val,
++				  (val & (DSIM_INTSRC_SFR_PH_FIFO_EMPTY |
++					  DSIM_INTSRC_SFR_PL_FIFO_EMPTY)) ==
++				  (DSIM_INTSRC_SFR_PH_FIFO_EMPTY |
++				   DSIM_INTSRC_SFR_PL_FIFO_EMPTY), 100, 20000);
++}
++
++static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
++{
++	static const u8 exit_aor[] = { 0xf0, 0x5a, 0x5a };
++	static const u8 enter_aor[] = { 0xf0, 0xa5, 0xa5 };
++	static const u8 te_control[] = { 0x15, 0xf7, 0x03 };
++	unsigned int aor;
++	u8 aor_cmd[3];
++
++	if (brightness > S6E3HF4_MAX_BRIGHTNESS)
++		brightness = S6E3HF4_MAX_BRIGHTNESS;
++	aor = S6E3HF4_AOR_DIMMEST - brightness;
++	aor_cmd[0] = 0xb1;
++	aor_cmd[1] = (aor >> 4) & 0xf0;
++	aor_cmd[2] = aor & 0xff;
++
++	dsim_write_long(dv, exit_aor, sizeof(exit_aor));
++	dsim_write_long(dv, aor_cmd, sizeof(aor_cmd));
++	dsim_dcs(dv, te_control[0], te_control[1], te_control[2]);
++	return dsim_write_long(dv, enter_aor, sizeof(enter_aor));
++}
++
++static void decon_panel_off_locked(struct decon_vclk *dv)
++{
++	if (!dv->panel_on)
++		return;
++
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0); /* display off */
++	usleep_range(20000, 21000);
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0); /* sleep in */
++	msleep(120);
++	dv->panel_on = false;
++}
++
++static void decon_panel_on_locked(struct decon_vclk *dv)
++{
++	if (dv->panel_on)
++		return;
++
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0); /* sleep out */
++	msleep(120);
++	if (dv->bl)
++		decon_set_aor(dv, dv->bl->props.brightness);
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0); /* TE on */
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0); /* display on */
++	dv->panel_on = true;
++	dv->failed = 0;
++	dv->frame = readl(dv->regs + DECON_FRAME_ID);
++	if (dv->vclk_switched)
++		schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
++}
++
+ static void panel_sleep_cycle(struct decon_vclk *dv)
+ {
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0);	/* display off */
+@@ -159,9 +258,17 @@ static void panel_sleep_cycle(struct decon_vclk *dv)
+ static void decon_vclk_watch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, watch.work);
+-	u32 frame = readl(dv->regs + DECON_FRAME_ID), frames = frame - dv->frame;
++	u32 frame, frames;
+ 	unsigned long next = msecs_to_jiffies(WATCH_PERIOD_MS);
+ 
++	mutex_lock(&decon_panel_lock);
++	if (!dv->panel_on) {
++		mutex_unlock(&decon_panel_lock);
++		return;
++	}
++
++	frame = readl(dv->regs + DECON_FRAME_ID);
++	frames = frame - dv->frame;
+ 	if (frames >= WATCH_MIN_FRAMES) {
+ 		dv->failed = 0;
+ 	} else if (dv->failed < WATCH_MAX_TRIES) {
+@@ -174,6 +281,7 @@ static void decon_vclk_watch(struct work_struct *work)
+ 		next = 10 * HZ;		/* it doesn't help: stop hammering */
+ 	}
+ 	dv->frame = readl(dv->regs + DECON_FRAME_ID);
++	mutex_unlock(&decon_panel_lock);
+ 	schedule_delayed_work(&dv->watch, next);
+ }
+ 
+@@ -205,24 +313,94 @@ static void decon_vclk_switch(struct work_struct *work)
+ 	u32 frame;
+ 	int ret;
+ 
+-	ret = decon_wait_transfer_end(dv);
+-	if (ret) {
+-		/* DECON isn't running: switching can't catch it mid-transfer */
+-		dev_info(dev, "no transfer to the panel seen\n");
++	mutex_lock(&decon_panel_lock);
++	if (dv->panel_on) {
++		ret = decon_wait_transfer_end(dv);
++		if (ret) {
++			/* DECON isn't running: switching can't catch it mid-transfer */
++			dev_info(dev, "no transfer to the panel seen\n");
++		}
+ 	}
+ 	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+ 	if (ret) {
+ 		dev_err(dev, "switching VCLK to the PLL: %d\n", ret);
++		mutex_unlock(&decon_panel_lock);
+ 		return;
+ 	}
++	dv->vclk_switched = true;
++
++	if (dv->panel_on) {
++		frame = readl(dv->regs + DECON_FRAME_ID);
++		msleep(100);
++		dev_info(dev, "VCLK %lu Hz, %u frames in 100 ms\n", clk_get_rate(dv->vclk),
++			 readl(dv->regs + DECON_FRAME_ID) - frame);
++		dv->frame = readl(dv->regs + DECON_FRAME_ID);
++		schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
++	}
++	mutex_unlock(&decon_panel_lock);
++}
+ 
+-	frame = readl(dv->regs + DECON_FRAME_ID);
+-	msleep(100);
+-	dev_info(dev, "VCLK %lu Hz, %u frames in 100 ms\n", clk_get_rate(dv->vclk),
+-		 readl(dv->regs + DECON_FRAME_ID) - frame);
+-	dv->frame = readl(dv->regs + DECON_FRAME_ID);
+-	schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
++void exynos8890_decon_panel_power(bool on)
++{
++	struct decon_vclk *dv;
++
++	mutex_lock(&decon_panel_lock);
++	dv = decon_vclk_dev;
++	if (dv) {
++		if (on)
++			decon_panel_on_locked(dv);
++		else
++			decon_panel_off_locked(dv);
++	}
++	mutex_unlock(&decon_panel_lock);
+ }
++EXPORT_SYMBOL_GPL(exynos8890_decon_panel_power);
++
++#if IS_REACHABLE(CONFIG_BACKLIGHT_CLASS_DEVICE)
++static int decon_backlight_update_status(struct backlight_device *bl)
++{
++	struct decon_vclk *dv = bl_get_data(bl);
++
++	mutex_lock(&decon_panel_lock);
++	if (backlight_is_blank(bl)) {
++		decon_panel_off_locked(dv);
++	} else {
++		decon_panel_on_locked(dv);
++		if (dv->panel_on)
++			decon_set_aor(dv, bl->props.brightness);
++	}
++	mutex_unlock(&decon_panel_lock);
++	return 0;
++}
++
++static const struct backlight_ops decon_backlight_ops = {
++	.update_status = decon_backlight_update_status,
++};
++
++static int decon_backlight_register(struct decon_vclk *dv)
++{
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = S6E3HF4_MAX_BRIGHTNESS,
++		.max_brightness = S6E3HF4_MAX_BRIGHTNESS,
++	};
++
++	dv->bl = devm_backlight_device_register(dv->dev, "panel", dv->dev, dv,
++						&decon_backlight_ops, &props);
++	if (IS_ERR(dv->bl)) {
++		int ret = PTR_ERR(dv->bl);
++
++		dv->bl = NULL;
++		return ret;
++	}
++	return 0;
++}
++#else
++static int decon_backlight_register(struct decon_vclk *dv)
++{
++	return 0;
++}
++#endif
+ 
+ static int decon_vclk_probe(struct platform_device *pdev)
+ {
+@@ -235,6 +413,7 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	if (!dv)
+ 		return -ENOMEM;
+ 	dv->dev = dev;
++	dv->panel_on = true;
+ 
+ 	dv->regs = devm_platform_ioremap_resource_byname(pdev, "decon");
+ 	if (IS_ERR(dv->regs))
+@@ -272,6 +451,14 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "selecting the PLL\n");
+ 
++	mutex_lock(&decon_panel_lock);
++	decon_vclk_dev = dv;
++	mutex_unlock(&decon_panel_lock);
++
++	ret = decon_backlight_register(dv);
++	if (ret)
++		dev_warn(dev, "registering the backlight: %d\n", ret);
++
+ 	INIT_DELAYED_WORK(&dv->watch, decon_vclk_watch);
+ 	INIT_DELAYED_WORK(&dv->switch_work, decon_vclk_switch);
+ 	/*
+diff --git a/include/soc/samsung/exynos8890-decon.h b/include/soc/samsung/exynos8890-decon.h
+new file mode 100644
+index 000000000..407ab737c
+--- /dev/null
++++ b/include/soc/samsung/exynos8890-decon.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __SOC_SAMSUNG_EXYNOS8890_DECON_H
++#define __SOC_SAMSUNG_EXYNOS8890_DECON_H
++
++#include <linux/types.h>
++
++#if IS_ENABLED(CONFIG_EXYNOS8890_DECON_VCLK)
++void exynos8890_decon_panel_power(bool on);
++#else
++static inline void exynos8890_decon_panel_power(bool on) {}
++#endif
++
++#endif
+-- 
+2.53.0
+

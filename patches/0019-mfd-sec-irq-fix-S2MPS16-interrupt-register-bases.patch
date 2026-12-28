@@ -1,0 +1,37 @@
+From 7b009c47c844e754e3f9ac6ea27c1bc742f5aca8 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 18:56:37 +0200
+Subject: [PATCH 19/27] mfd: sec-irq: fix S2MPS16 interrupt register bases
+
+---
+ drivers/mfd/sec-irq.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/mfd/sec-irq.c b/drivers/mfd/sec-irq.c
+index 11678f777..d5aaf2a2c 100644
+--- a/drivers/mfd/sec-irq.c
++++ b/drivers/mfd/sec-irq.c
+@@ -14,6 +14,7 @@
+ #include <linux/mfd/samsung/s2mpg11.h>
+ #include <linux/mfd/samsung/s2mps11.h>
+ #include <linux/mfd/samsung/s2mps14.h>
++#include <linux/mfd/samsung/s2mps16.h>
+ #include <linux/mfd/samsung/s2mpu02.h>
+ #include <linux/mfd/samsung/s2mpu05.h>
+ #include <linux/mfd/samsung/s2mu005.h>
+@@ -415,9 +416,9 @@ static const struct regmap_irq_chip s2mps16_irq_chip = {
+ 	.irqs = s2mps16_irqs,
+ 	.num_irqs = ARRAY_SIZE(s2mps16_irqs),
+ 	.num_regs = 4,
+-	.status_base = S2MPS14_REG_INT1,
+-	.mask_base = S2MPS11_REG_INT1M,
+-	.ack_base = S2MPS11_REG_INT1,
++	.status_base = S2MPS16_REG_INT1,
++	.mask_base = S2MPS16_REG_INT1M,
++	.ack_base = S2MPS16_REG_INT1,
+ };
+ 
+ static const struct regmap_irq_chip s2mpu02_irq_chip = {
+-- 
+2.53.0
+

@@ -26,3 +26,6 @@
 
 # 5. Misc fixes
 0016-power-supply-max77854-mark-current-limit-properties-.patch
+0017-drm-sysfb-clear-full-framebuffer-when-primary-plane-.patch
+0018-soc-samsung-exynos8890-decon-vclk-add-panel-sleep-wa.patch
+0019-mfd-sec-irq-fix-S2MPS16-interrupt-register-bases.patch
