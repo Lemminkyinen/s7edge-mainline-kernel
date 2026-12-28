@@ -7,3 +7,7 @@
 0003-arm64-mm-recover-from-M1-TLB-conflict-aborts-DFSC-0x.patch
 0004-arm64-mongoose-M1-TLBI-erratum-workaround-for-TTBR1_.patch
 0005-arm64-mm-M1-TLBI-erratum-WA-in-wait_linear_map_split.patch
+
+# 2. Exynos 8890 PCIe0 host controller + Broadcom BCM4359 Wi-Fi DTS
+0006-pci-dwc-add-Exynos-8890-PCIe0-host-controller-driver.patch
+0007-arm64-dts-exynos8890-add-PCIe0-WLAN-node-and-pin-sta.patch

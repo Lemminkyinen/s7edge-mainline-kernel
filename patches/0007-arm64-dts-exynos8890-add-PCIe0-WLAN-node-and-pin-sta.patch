@@ -1,0 +1,208 @@
+From abce85889a476a6c60c5f9353aa4d8c7efa2836c Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:54 +0200
+Subject: [PATCH] arm64: dts: exynos8890: add PCIe0 (WLAN) node and pin states
+
+SoC dtsi: pcie0@157a0000 node (status disabled) with the downstream
+Exynos 8890 register layout (elbi 0x15660000, phy 0x15630000, sysreg
+0x15601044, dbi 0x157a0000, pcs 0x156f0000, config 0x1c000000),
+GIC SPI 204, the FSYS1 PCIe Wi-Fi clocks, PMU syscon phandle and the
+downstream ranges (I/O 0x10000, non-prefetchable mem 0x1feefff).
+
+Stage-2 clock fix: the clocks list carries the vendor-needed gates
+(COMBO PHY PCS PCLK, PCLK_COMBO_PHY, PHYCLK gate outputs TX0/RX0/
+DIG_REFCLK and CMU_TOP sclk_pcie_phy gate) while the three PHY user
+muxes get their source-1 parent through assigned-clocks /
+assigned-clock-parents (PHY gates ordered last in the clocks list for
+two-phase enable).
+
+Pinctrl: wlan_host_wake (gpa0-7) in &pinctrl_alive; pcie0_clkreq
+(gpj1-0 func 2), pcie0_perst (gpj1-2 output) and cfg_wlanen (gpj1-3
+output) in &pinctrl_peric1.
+
+herolte.dts (included by hero2lte.dts): enable &pcie0 with PERST# on
+gpj1-2 (active low), the WLAN_EN fixed 3.3 V regulator on gpj1-3
+(active high, 200 ms startup delay) and the default pinctrl state.
+---
+ .../boot/dts/exynos/exynos8890-herolte.dts    | 34 +++++++++
+ .../boot/dts/exynos/exynos8890-pinctrl.dtsi   | 30 ++++++++
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi    | 73 +++++++++++++++++++
+ 3 files changed, 137 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+index 181fbe461..6d27802d5 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+@@ -573,3 +573,37 @@ &serial_4 {
+ 	/* multiplexed over muic */
+ 	status = "okay";
+ };
++
++/*
++ * WLAN power: WLAN_EN is gpj1-3 (active high), as driven by the vendor
++ * kernel's "samsung,brcm-wlan" node (exynos8890-herolte_common.dtsi).
++ * Mainline has no such driver, so the enable is a fixed 3.3 V regulator
++ * bound to the PCIe host as vpcie3v3-supply.
++ */
++/ {
++	wlan_pwr: regulator-wlan {
++		compatible = "regulator-fixed";
++		regulator-name = "wlan-en";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&gpj1 3 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		/* the vendor driver waits this long after WLAN_EN */
++		startup-delay-us = <200000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cfg_wlanen>;
++	};
++};
++
++&pcie0 {
++	reset-gpios = <&gpj1 2 GPIO_ACTIVE_LOW>;
++	vpcie3v3-supply = <&wlan_pwr>;
++	pinctrl-names = "default";
++	/*
++	 * gpj1-3 (WLAN_EN) is owned by the wlan_pwr fixed GPIO regulator
++	 * above (its pinctrl-0 claims cfg_wlanen); claiming it again here
++	 * makes the pinctrl core fail with -EINVAL, so it is not listed.
++	 */
++	pinctrl-0 = <&pcie0_clkreq &pcie0_perst &pcie_wake &wlan_host_wake>;
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
+index b7fb9f698..14f8f827e 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
+@@ -65,6 +65,13 @@ pcie_wake: pcie-wake-pins {
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+ 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+ 	};
++
++	wlan_host_wake: wlan-host-wake-pins {
++		samsung,pins = "gpa0-7";
++		samsung,pin-function = <0xf>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
++		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
++	};
+ };
+ 
+ &pinctrl_aud {
+@@ -683,6 +690,29 @@ uart5_bus: uart5-bus-pins {
+ 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+ 		samsung,pins = "gpe1-7", "gpe1-6", "gpe1-5", "gpe1-4";
+ 	};
++
++	pcie0_clkreq: pcie0-clkreq-pins {
++		samsung,pins = "gpj1-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
++		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
++	};
++
++	pcie0_perst: pcie0-perst-pins {
++		samsung,pins = "gpj1-2";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
++		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
++	};
++
++	cfg_wlanen: cfg-wlanen-pins {
++		samsung,pins = "gpj1-3";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
++		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
++	};
+ };
+ 
+ &pinctrl_touch {
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index e446a3bab..9ac00bdc3 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -1094,6 +1094,79 @@ timer {
+ 		 */
+ 		clock-frequency = <26000000>;
+ 	};
++
++	/*
++	 * PCIe channel 0: the BCM4359 WLAN chip on Galaxy S7 edge (hero2lte).
++	 * Register layout and sequences from the downstream Exynos 8890 vendor
++	 * kernel (pci-exynos.c, pci-exynos8890_cal.c). Only channel 0 is
++	 * described; PCIe1 is not needed.
++	 */
++	pcie0: pcie@157a0000 {
++		compatible = "samsung,exynos8890-pcie";
++		reg = <0x0 0x15660000 0x1000>,		/* elbi */
++		      <0x0 0x15630000 0x1000>,		/* phy */
++		      <0x0 0x15601044 0x10>,		/* sysreg */
++		      <0x0 0x157a0000 0x1000>,		/* dbi */
++		      <0x0 0x156f0000 0x128>,		/* phy pcs */
++		      <0x0 0x1c000000 0x1000>;		/* config */
++		reg-names = "elbi", "phy", "sysreg", "dbi", "pcs", "config";
++		/*
++		 * Clock order matters to the driver: the controller clocks
++		 * come first and the three PHY gate outputs come last; the
++		 * driver enables them in two phases (controller clocks at
++		 * host_init(), PHY clocks after the PHY configuration,
++		 * matching the vendor pci-exynos.c:559-562 ordering).
++		 * The fixed PHY clocks are not listed here - they are the
++		 * mux parents selected through assigned-clock-parents below
++		 * (user-mux source 1, vendor pwrcal-vclk.c umux_enable).
++		 */
++		clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_PCIE_WIFI0>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_DBI>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_SLV>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_MSTR>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_AHB2AXI_PCIE_WIFI0>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_COMBO_PHY_PCS_PCLK_WIFI0>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_COMBO_PHY_WIFI0>,
++			 <&cmu_top CLK_GOUT_TOP_SCLK_FSYS1_PCIE_PHY>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_PHYCLK_PCIE_WIFI0_TX0>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_PHYCLK_PCIE_WIFI0_RX0>,
++			 <&cmu_fsys1 CLK_GOUT_FSYS1_PHYCLK_PCIE_WIFI0_DIG_REFCLK>;
++		/*
++		 * Select source 1 on the three PHY user muxes (vendor
++		 * pwrcal-vclk.c umux_enable): mux parents are the fixed
++		 * PHY clocks, applied by the clock core before probe
++		 * (platform_drv_probe -> of_clk_set_defaults).
++		 */
++		assigned-clocks = <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_TX0_USER>,
++				  <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_RX0_USER>,
++				  <&cmu_fsys1 CLK_MOUT_FSYS1_PHYCLK_PCIE_WIFI0_DIG_REFCLK_USER>;
++		assigned-clock-parents = <&cmu_fsys1 CLK_PHYCLK_PCIE_WIFI0_TX0_PHY>,
++					 <&cmu_fsys1 CLK_PHYCLK_PCIE_WIFI0_RX0_PHY>,
++					 <&cmu_fsys1 CLK_PHYCLK_PCIE_WIFI0_DIG_REFCLK_PHY>;
++		interrupts = <GIC_SPI 204 IRQ_TYPE_LEVEL_HIGH>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 0>;
++		interrupt-map = <0 0 0 0 &gic GIC_SPI 204 IRQ_TYPE_LEVEL_HIGH>;
++		samsung,pmu-syscon = <&pmu_system_controller>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		device_type = "pci";
++		bus-range = <0x00 0xff>;
++		/*
++		 * Exact downstream Exynos 8890 vendor entries (7 cells each:
++		 * 1 flag cell + 2 child-addr cells + 2 parent-addr cells +
++		 * 2 child-size cells; the kernel OF walk in
++		 * drivers/of/address.c of_translate_one() uses
++		 * rone = na + pna + ns = 7 cells, matching the bundled dtc
++		 * check_ranges_format entrylen).
++		 */
++		ranges = <0x81000000 0x0 0x0 0x0 0x1c001000 0x0 0x10000>,
++			 <0x82000000 0x0 0x1c011000 0x0 0x1c011000 0x0 0x1feefff>;
++		num-lanes = <1>;
++		max-link-speed = <1>;
++		status = "disabled";
++	};
++
+ };
+ 
+ #include "exynos8890-pinctrl.dtsi"
+-- 
+2.53.0
+

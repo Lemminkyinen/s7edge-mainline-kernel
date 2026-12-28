@@ -1,0 +1,580 @@
+From 15f2e6a65ccf7a3a19209918834d024d4a1b1543 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:53 +0200
+Subject: [PATCH] pci: dwc: add Exynos 8890 PCIe0 host controller driver
+
+New PCIe host driver for Exynos 8890 channel 0, the channel the
+BCM4359 WLAN chip is wired to on Galaxy S7 edge (hero2lte).
+
+Follows the mainline DesignWare host structure of the Exynos 8895
+WLAN patch (pcie-exynos8895.c) with the register layout, PHY
+calibration tables and reset/PHY sequences ported from the Exynos 8890
+vendor kernel (pci-exynos.c, pci-exynos8890.c, pci-exynos8890_cal.c):
+
+- ELBI register offsets identical to the vendor pci-exynos.h
+- 8890 PHY tables (26 common + 41 transceiver bytes, 26 MHz Gen1)
+- 8890 reset order: pcs_g_rst (0x288) 1-0-1, table load, tx amplitude,
+  tx latency, MAC CMN_RST (0x290) 1-0-1, COMMON (0x28c) 1-0-1
+- sysreg control writes, PMU PHY power (0x71c bit 0), PHY power-down
+  clear, PERST# via reset-gpios, INTx pulse interrupts (MSI not wired,
+  endpoint falls back to INTx)
+- rx elecidle-ignore is set at host_init() and kept through
+  dw_pcie_setup_rc() and all DBI writes in start_link(); it is cleared
+  immediately before APP_LTSSM_ENABLE=1 (vendor establish_link()
+  ordering, pci-exynos.c:395-437)
+- Stage-1 link-up fix: host_init() enables the ELBI link history
+  buffer (0x274 bit 0) after PHY configuration, and start_link()
+  performs the vendor setup_rc DBI steps with DBI read-only writes
+  enabled: auxiliary clock frequency 26 MHz (0xb40 = 0x1a), PMCTRL/
+  PMCSR cleared to take the root port out of D3hot (D0), and Retrain
+  Link set in the PCIe Link Control register.
+- Stage-2 clock fix: clocks are fetched with devm_clk_bulk_get_all()
+  and enabled in two phases - controller clocks (all but the last
+  three entries) at host_init(), the three PHY gate outputs after
+  exynos8890_pcie_phy_config(); deinit() disables both groups in
+  vendor poweroff order (PHY clocks off, PMU PHY power off,
+  controller clocks off). The PHY user-mux source-1 selection is done
+  by the DT assigned-clock-parents.
+- Error path in host_init() unwinds cleanly on PHY clock failure.
+
+Vendor OTP tuning (CONFIG_EXYNOS_OTP) has no mainline counterpart and
+is not ported.
+---
+ drivers/pci/controller/dwc/Kconfig           |  12 +
+ drivers/pci/controller/dwc/Makefile          |   1 +
+ drivers/pci/controller/dwc/pcie-exynos8890.c | 488 +++++++++++++++++++
+ 3 files changed, 501 insertions(+)
+ create mode 100644 drivers/pci/controller/dwc/pcie-exynos8890.c
+
+diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
+index dcfbe7e22..2f64667e3 100644
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -403,6 +403,18 @@ config PCI_EXYNOS
+ 	  hardware and therefore the driver re-uses the DesignWare core
+ 	  functions to implement the driver.
+ 
++config PCIE_EXYNOS8890
++	tristate "Samsung Exynos 8890 PCIe controller (PCIe0/WLAN)"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on PCI_MSI
++	select PCIE_DW_HOST
++	help
++	  Enables support for PCIe channel 0 of the Samsung Exynos 8890 SoC
++	  in host mode, which connects the BCM4359 WLAN chip on Galaxy S7
++	  edge phones. The controller is based on the DesignWare hardware
++	  and the driver re-uses the DesignWare core functions. Register
++	  and PHY sequences follow the Exynos 8890 vendor kernel.
++
+ config PCIE_FU740
+ 	bool "SiFive FU740 PCIe controller"
+ 	depends on PCI_MSI
+diff --git a/drivers/pci/controller/dwc/Makefile b/drivers/pci/controller/dwc/Makefile
+index d4f88cfc6..0e78c281c 100644
+--- a/drivers/pci/controller/dwc/Makefile
++++ b/drivers/pci/controller/dwc/Makefile
+@@ -9,6 +9,7 @@ obj-$(CONFIG_PCIE_ANDES_QILAI) += pcie-andes-qilai.o
+ obj-$(CONFIG_PCIE_ESWIN) += pcie-eswin.o
+ obj-$(CONFIG_PCI_DRA7XX) += pci-dra7xx.o
+ obj-$(CONFIG_PCI_EXYNOS) += pci-exynos.o
++obj-$(CONFIG_PCIE_EXYNOS8890) += pcie-exynos8890.o
+ obj-$(CONFIG_PCIE_FU740) += pcie-fu740.o
+ obj-$(CONFIG_PCI_IMX6) += pci-imx6.o
+ obj-$(CONFIG_PCIE_NXP_S32G) += pcie-nxp-s32g.o
+diff --git a/drivers/pci/controller/dwc/pcie-exynos8890.c b/drivers/pci/controller/dwc/pcie-exynos8890.c
+new file mode 100644
+index 000000000..f4d47ea0f
+--- /dev/null
++++ b/drivers/pci/controller/dwc/pcie-exynos8890.c
+@@ -0,0 +1,488 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * PCIe host controller driver for the Samsung Exynos 8890 SoC.
++ *
++ * Only PCIe channel 0 is supported: it is the channel the BCM4359 WLAN
++ * chip is wired to on the Galaxy S7 edge (hero2lte). The register
++ * sequences follow the Exynos 8890 vendor kernel (drivers/pci/host/
++ * pci-exynos.c, pci-exynos8890.c, pci-exynos8890_cal.c); the PHY
++ * calibration tables are 8890-specific and only make sense for this
++ * controller. The controller is DesignWare-based and re-uses the
++ * DesignWare host core.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pci.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#include "pcie-designware.h"
++
++/* ELBI registers (offsets identical to the vendor pci-exynos.h) */
++#define PCIE_IRQ_PULSE			0x000
++#define IRQ_INTA_ASSERT			BIT(0)
++#define IRQ_INTB_ASSERT			BIT(2)
++#define IRQ_INTC_ASSERT			BIT(4)
++#define IRQ_INTD_ASSERT			BIT(6)
++#define PCIE_IRQ_LEVEL			0x004
++#define PCIE_IRQ_SPECIAL		0x008
++#define PCIE_IRQ_EN_PULSE		0x00c
++#define PCIE_IRQ_EN_LEVEL		0x010
++#define PCIE_IRQ_EN_SPECIAL		0x014
++#define PCIE_SW_WAKE			0x018
++#define PCIE_BUS_EN			BIT(1)
++#define PCIE_APP_LTSSM_ENABLE		0x02c
++#define PCIE_L1_BUG_FIX_ENABLE		0x038
++#define PCIE_APP_REQ_EXIT_L1_MODE	0x0f4
++#define APP_REQ_EXIT_L1_MODE		BIT(0)
++#define L1_REQ_NAK_CONTROL_MASTER	BIT(4)
++#define PCIE_ELBI_RDLH_LINKUP		0x074
++#define PCIE_LTSSM_STATE		GENMASK(4, 0)
++#define PCIE_LINKDOWN_RST_CTRL_SEL	0x1b8
++#define PCIE_LINKDOWN_RST_MANUAL	BIT(1)
++#define PCIE_SOFT_CORE_RESET		0x1d0
++#define PCIE_QCH_SEL			0x2c8
++#define CLOCK_GATING_MASK		GENMASK(1, 0)
++#define CLOCK_NOT_GATING		0x3
++#define PCIE_STATE_HISTORY_CHECK	0x274
++#define HISTORY_BUFFER_ENABLE		BIT(0)
++
++/* DBI port logic registers */
++#define PCIE_AUX_CLK_FREQ_OFF		0xb40
++#define PCIE_AUX_CLK_FREQ_26MHZ		0x1a
++
++/* PHY block resets (ELBI) */
++#define PCIE_PHY_GLOBAL_RESET		0x288
++#define PCIE_PHY_COMMON_RESET		0x28c
++#define PCIE_PHY_MAC_RESET		0x290
++
++/* PHY PCS registers */
++#define PCIE_PCS_TIMEOUT_L1SS		0x00c
++#define PCIE_PCS_RX_ELECIDLE		0x0ec
++#define PCIE_PCS_RX_ELECIDLE_MASK	BIT(3)
++#define PCIE_PCS_TX_LATENCY		0x0f8
++
++/* SYSREG, relative to the channel's sysreg block */
++#define PCIE_SYSREG_CTRL		0x000
++#define PCIE_SYSREG_PHY_CONTROL		0x00c
++
++/* PMU (pmu_system_controller), channel 0 */
++#define PMU_PCIE_PHY_CONTROL		0x71c
++#define PMU_PCIE_PHY_ENABLE		BIT(0)
++
++/* PHY register index, 4-byte stride */
++#define PHY_REG(n)			((n) * 4)
++
++/* 26 MHz reference, Gen1, channel 0 (vendor pci-exynos8890_cal.c) */
++static const u8 exynos8890_phy_cmn[] = {
++	0x01, 0x0f, 0xa6, 0x31, 0x90, 0x62, 0x20, 0x00,
++	0x00, 0xa7, 0x0a, 0x37, 0x20, 0x08, 0xef, 0xfc,
++	0x96, 0x14, 0x00, 0x10, 0x60, 0x01, 0x00, 0x00,
++	0x04, 0x10,
++};
++
++static const u8 exynos8890_phy_trsv[] = {
++	0x31, 0xf4, 0xf4, 0x80, 0x25, 0x40, 0xd8, 0x03,
++	0x35, 0x55, 0x4c, 0xc3, 0x10, 0x54, 0x70, 0xc5,
++	0x00, 0x2f, 0x38, 0xa4, 0x00, 0x3b, 0x30, 0x9a,
++	0x64, 0x00, 0x1f, 0x83, 0x1b, 0x01, 0xe0, 0x00,
++	0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1d,
++	0x00,
++};
++
++struct exynos8890_pcie {
++	struct dw_pcie pci;
++	void __iomem *phy_base;
++	void __iomem *pcs_base;
++	void __iomem *sysreg_base;
++	struct regmap *pmu;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct regulator *vpcie3v3;
++	struct gpio_desc *perst;
++};
++
++#define to_exynos8890_pcie(x)	dev_get_drvdata((x)->dev)
++
++/*
++ * PHY configuration, ported from the vendor exynos_pcie_phy_config()
++ * (pci-exynos8890_cal.c). The vendor OTP tuning (CONFIG_EXYNOS_OTP) has
++ * no mainline counterpart and is not ported.
++ */
++static void exynos8890_pcie_phy_config(struct exynos8890_pcie *ep)
++{
++	void __iomem *elbi = ep->pci.elbi_base;
++	u32 val;
++	int i;
++
++	val = readl(ep->sysreg_base + PCIE_SYSREG_CTRL);
++	writel(val & ~BIT(1), ep->sysreg_base + PCIE_SYSREG_CTRL);
++
++	val = readl(ep->sysreg_base + PCIE_SYSREG_PHY_CONTROL);
++	val &= ~(0xf << 4);
++	val &= ~(0xf << 2);
++	val |= (0x3 << 2);
++	val &= ~BIT(1);
++	writel(val, ep->sysreg_base + PCIE_SYSREG_PHY_CONTROL);
++
++	/* pcs_g_rst */
++	writel(0x1, elbi + PCIE_PHY_GLOBAL_RESET);
++	udelay(10);
++	writel(0x0, elbi + PCIE_PHY_GLOBAL_RESET);
++	udelay(10);
++	writel(0x1, elbi + PCIE_PHY_GLOBAL_RESET);
++	udelay(10);
++
++	/* PHY common block setting */
++	for (i = 0; i < ARRAY_SIZE(exynos8890_phy_cmn); i++)
++		writel(exynos8890_phy_cmn[i], ep->phy_base + PHY_REG(i));
++
++	/* PHY transceiver/receiver block setting */
++	for (i = 0; i < ARRAY_SIZE(exynos8890_phy_trsv); i++)
++		writel(exynos8890_phy_trsv[i], ep->phy_base + PHY_REG(0x30 + i));
++
++	/* tx amplitude control */
++	writel(0x14, ep->phy_base + PHY_REG(0x5c));
++
++	/* tx latency */
++	writel(0x70, ep->pcs_base + PCIE_PCS_TX_LATENCY);
++
++	/* PRGM_TIMEOUT_L1SS */
++	val = readl(ep->pcs_base + PCIE_PCS_TIMEOUT_L1SS);
++	writel(val | BIT(4), ep->pcs_base + PCIE_PCS_TIMEOUT_L1SS);
++
++	/* PCIE_MAC CMN_RST */
++	writel(0x1, elbi + PCIE_PHY_MAC_RESET);
++	udelay(10);
++	writel(0x0, elbi + PCIE_PHY_MAC_RESET);
++	udelay(10);
++	writel(0x1, elbi + PCIE_PHY_MAC_RESET);
++	udelay(10);
++
++	/* PCIE_PHY PCS&PMA(CMN)_RST */
++	writel(0x1, elbi + PCIE_PHY_COMMON_RESET);
++	udelay(10);
++	writel(0x0, elbi + PCIE_PHY_COMMON_RESET);
++	udelay(10);
++	writel(0x1, elbi + PCIE_PHY_COMMON_RESET);
++	udelay(10);
++}
++
++static void exynos8890_pcie_rx_elecidle(struct exynos8890_pcie *ep, bool ignore)
++{
++	u32 val = readl(ep->pcs_base + PCIE_PCS_RX_ELECIDLE);
++
++	if (ignore)
++		val |= PCIE_PCS_RX_ELECIDLE_MASK;
++	else
++		val &= ~PCIE_PCS_RX_ELECIDLE_MASK;
++	writel(val, ep->pcs_base + PCIE_PCS_RX_ELECIDLE);
++}
++
++static irqreturn_t exynos8890_pcie_irq_handler(int irq, void *arg)
++{
++	struct exynos8890_pcie *ep = arg;
++	void __iomem *elbi = ep->pci.elbi_base;
++
++	writel(readl(elbi + PCIE_IRQ_PULSE), elbi + PCIE_IRQ_PULSE);
++	writel(readl(elbi + PCIE_IRQ_LEVEL), elbi + PCIE_IRQ_LEVEL);
++	writel(readl(elbi + PCIE_IRQ_SPECIAL), elbi + PCIE_IRQ_SPECIAL);
++
++	return IRQ_HANDLED;
++}
++
++static void exynos8890_pcie_enable_irqs(struct exynos8890_pcie *ep)
++{
++	void __iomem *elbi = ep->pci.elbi_base;
++
++	/* enable INTx pulse interrupts, disable level/special */
++	writel(IRQ_INTA_ASSERT | IRQ_INTB_ASSERT | IRQ_INTC_ASSERT |
++	       IRQ_INTD_ASSERT, elbi + PCIE_IRQ_EN_PULSE);
++	writel(0, elbi + PCIE_IRQ_EN_LEVEL);
++	writel(0, elbi + PCIE_IRQ_EN_SPECIAL);
++}
++
++static int exynos8890_pcie_host_init(struct dw_pcie_rp *pp)
++{
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++	struct exynos8890_pcie *ep = to_exynos8890_pcie(pci);
++	void __iomem *elbi = pci->elbi_base;
++	u32 val;
++	int ret;
++
++	ret = regulator_enable(ep->vpcie3v3);
++	if (ret)
++		return ret;
++
++	/*
++	 * Controller clocks first (vendor poweron clock group); the three
++	 * PHY gate outputs (last entries of the DT clocks list) are
++	 * enabled after the PHY configuration below.
++	 */
++	ret = clk_bulk_prepare_enable(ep->num_clks - 3, ep->clks);
++	if (ret)
++		goto err_regulator;
++
++	/* PMU: PHY power enable, channel 0 */
++	regmap_update_bits(ep->pmu, PMU_PCIE_PHY_CONTROL, PMU_PCIE_PHY_ENABLE,
++			   PMU_PCIE_PHY_ENABLE);
++
++	/* PHY all power down clear (8890, channel 0) */
++	val = readl(ep->phy_base + PHY_REG(0x15));
++	writel(val & ~(0xf << 3), ep->phy_base + PHY_REG(0x15));
++	writel(0x0, ep->phy_base + PHY_REG(0x4e));
++	writel(0x0, ep->phy_base + PHY_REG(0x4f));
++
++	/* avoid checking rx elecidle while accessing DBI */
++	exynos8890_pcie_rx_elecidle(ep, true);
++
++	writel(0x0, elbi + PCIE_SOFT_CORE_RESET);
++	udelay(20);
++	writel(0x1, elbi + PCIE_SOFT_CORE_RESET);
++
++	gpiod_set_value_cansleep(ep->perst, 0);
++	usleep_range(18000, 20000);
++
++	val = readl(elbi + PCIE_APP_REQ_EXIT_L1_MODE);
++	val |= APP_REQ_EXIT_L1_MODE | L1_REQ_NAK_CONTROL_MASTER;
++	writel(val, elbi + PCIE_APP_REQ_EXIT_L1_MODE);
++	writel(PCIE_LINKDOWN_RST_MANUAL, elbi + PCIE_LINKDOWN_RST_CTRL_SEL);
++
++	/* Q-Channel support and L1 NAK enable when AXI pending */
++	val = readl(elbi + PCIE_QCH_SEL);
++	writel((val & ~CLOCK_GATING_MASK) | CLOCK_NOT_GATING,
++	       elbi + PCIE_QCH_SEL);
++
++	exynos8890_pcie_phy_config(ep);
++
++	/* PHY clocks after the PHY configuration (vendor pci-exynos.c:559-562) */
++	ret = clk_bulk_prepare_enable(3, ep->clks + ep->num_clks - 3);
++	if (ret)
++		goto err_clks;
++
++	/*
++	 * Enable the link history buffer (vendor poweron, pci-exynos.c:1094-1097)
++	 * so a training stall can be diagnosed from ELBI 0x138..0x1b4.
++	 */
++	val = readl(elbi + PCIE_STATE_HISTORY_CHECK);
++	writel(val | HISTORY_BUFFER_ENABLE, elbi + PCIE_STATE_HISTORY_CHECK);
++
++	/* Bus number enable */
++	val = readl(elbi + PCIE_SW_WAKE);
++	writel(val & ~PCIE_BUS_EN, elbi + PCIE_SW_WAKE);
++
++	writel(0x1, elbi + PCIE_L1_BUG_FIX_ENABLE);
++
++	/*
++	 * Keep rx elecidle ignored (set at the top of this function)
++	 * through dw_pcie_setup_rc() and through all DBI writes in
++	 * exynos8890_pcie_start_link(): mainline dw_pcie_host_init()
++	 * calls host_ops->init() before dw_pcie_setup_rc(), and setup_rc
++	 * accesses DBI while the link is not up yet - the vendor kernel
++	 * only clears the elecidle-ignore immediately before writing
++	 * APP_LTSSM_ENABLE=1 to start link training.
++	 */
++
++	exynos8890_pcie_enable_irqs(ep);
++
++	return 0;
++
++err_clks:
++	/*
++	 * PHY clock enable failed: unwind everything enabled so far.
++	 * clk_bulk_prepare_enable() has already unwound the partial PHY
++	 * clock enables internally (clk_bulk_enable() disables the
++	 * already-enabled clocks on failure, clk.h:1210-1222), so only
++	 * the PMU PHY power, PERST# and the controller clocks remain.
++	 */
++	regmap_update_bits(ep->pmu, PMU_PCIE_PHY_CONTROL, PMU_PCIE_PHY_ENABLE, 0);
++	gpiod_set_value_cansleep(ep->perst, 1);
++	clk_bulk_disable_unprepare(ep->num_clks - 3, ep->clks);
++err_regulator:
++	regulator_disable(ep->vpcie3v3);
++	return ret;
++}
++
++static void exynos8890_pcie_host_deinit(struct dw_pcie_rp *pp)
++{
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++	struct exynos8890_pcie *ep = to_exynos8890_pcie(pci);
++
++	/*
++	 * Vendor poweroff order (pci-exynos.c:1046-1050): PHY clocks
++	 * off first, then PMU PHY power off, then controller clocks
++	 * off. PERST# is asserted and the regulator disabled last.
++	 */
++	clk_bulk_disable_unprepare(3, ep->clks + ep->num_clks - 3);
++	regmap_update_bits(ep->pmu, PMU_PCIE_PHY_CONTROL, PMU_PCIE_PHY_ENABLE, 0);
++	clk_bulk_disable_unprepare(ep->num_clks - 3, ep->clks);
++	gpiod_set_value_cansleep(ep->perst, 1);
++	regulator_disable(ep->vpcie3v3);
++}
++
++/* MSIs are not wired up; the endpoint falls back to INTx */
++static int exynos8890_pcie_msi_init(struct dw_pcie_rp *pp)
++{
++	return 0;
++}
++
++static const struct dw_pcie_host_ops exynos8890_pcie_host_ops = {
++	.init = exynos8890_pcie_host_init,
++	.deinit = exynos8890_pcie_host_deinit,
++	.msi_init = exynos8890_pcie_msi_init,
++};
++
++static int exynos8890_pcie_start_link(struct dw_pcie *pci)
++{
++	struct exynos8890_pcie *ep = to_exynos8890_pcie(pci);
++	u8 pm_cap, exp_cap;
++	u32 val;
++
++	/*
++	 * Vendor setup_rc steps (downstream pcie-designware.c:919-960),
++	 * in vendor order, with DBI read-only writes enabled:
++	 * 1. auxiliary clock frequency 26 MHz (AUX_CLK_FREQ = 0x1a),
++	 * 2. clear PMCTRL/PMCSR, taking the root port out of D3hot to D0,
++	 * 3. request link retraining (target Gen1 is already set).
++	 * L1 substates are left alone: the live value already equals the
++	 * vendor value 0xd2.
++	 */
++	dw_pcie_dbi_ro_wr_en(pci);
++
++	dw_pcie_writel_dbi(pci, PCIE_AUX_CLK_FREQ_OFF, PCIE_AUX_CLK_FREQ_26MHZ);
++
++	pm_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_PM);
++	if (pm_cap)
++		dw_pcie_writel_dbi(pci, pm_cap + PCI_PM_CTRL, 0);
++
++	exp_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	if (exp_cap) {
++		val = dw_pcie_readl_dbi(pci, exp_cap + PCI_EXP_LNKCTL);
++		dw_pcie_writel_dbi(pci, exp_cap + PCI_EXP_LNKCTL,
++				   val | PCI_EXP_LNKCTL_RL);
++	}
++
++	dw_pcie_dbi_ro_wr_dis(pci);
++
++	/*
++	 * Ordering (vendor establish_link(), pci-exynos.c:395-437): the
++	 * rx elecidle-ignore set at host_init() stays set through
++	 * dw_pcie_setup_rc() and all DBI writes above; clear it here,
++	 * immediately before asserting LTSSM enable to start training.
++	 */
++	exynos8890_pcie_rx_elecidle(ep, false);
++	writel(1, pci->elbi_base + PCIE_APP_LTSSM_ENABLE);
++
++	return 0;
++}
++
++static void exynos8890_pcie_stop_link(struct dw_pcie *pci)
++{
++	writel(0, pci->elbi_base + PCIE_APP_LTSSM_ENABLE);
++}
++
++static bool exynos8890_pcie_link_up(struct dw_pcie *pci)
++{
++	u32 state = readl(pci->elbi_base + PCIE_ELBI_RDLH_LINKUP) &
++		    PCIE_LTSSM_STATE;
++
++	/* L0 up to the L1/L2 states */
++	return state >= 0x0d && state <= 0x14;
++}
++
++static const struct dw_pcie_ops exynos8890_dw_pcie_ops = {
++	.start_link = exynos8890_pcie_start_link,
++	.stop_link = exynos8890_pcie_stop_link,
++	.link_up = exynos8890_pcie_link_up,
++};
++
++static int exynos8890_pcie_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct exynos8890_pcie *ep;
++	int irq, ret;
++
++	ep = devm_kzalloc(dev, sizeof(*ep), GFP_KERNEL);
++	if (!ep)
++		return -ENOMEM;
++
++	ep->pci.dev = dev;
++	ep->pci.ops = &exynos8890_dw_pcie_ops;
++	ep->pci.pp.ops = &exynos8890_pcie_host_ops;
++
++	ep->phy_base = devm_platform_ioremap_resource_byname(pdev, "phy");
++	if (IS_ERR(ep->phy_base))
++		return PTR_ERR(ep->phy_base);
++
++	ep->pcs_base = devm_platform_ioremap_resource_byname(pdev, "pcs");
++	if (IS_ERR(ep->pcs_base))
++		return PTR_ERR(ep->pcs_base);
++
++	ep->sysreg_base = devm_platform_ioremap_resource_byname(pdev, "sysreg");
++	if (IS_ERR(ep->sysreg_base))
++		return PTR_ERR(ep->sysreg_base);
++
++	ep->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
++						  "samsung,pmu-syscon");
++	if (IS_ERR(ep->pmu))
++		return dev_err_probe(dev, PTR_ERR(ep->pmu), "no PMU syscon\n");
++
++	/*
++	 * Clocks are ordered with the three PHY gate outputs last; the
++	 * controller clocks are enabled at host_init() and the PHY clocks
++	 * after the PHY configuration (vendor pci-exynos.c:559-562
++	 * ordering), see exynos8890_pcie_host_init().
++	 */
++	ep->num_clks = devm_clk_bulk_get_all(dev, &ep->clks);
++	if (ep->num_clks < 0)
++		return dev_err_probe(dev, ep->num_clks, "failed to get clocks\n");
++	if (ep->num_clks < 4)
++		return dev_err_probe(dev, -EINVAL, "not enough clocks\n");
++
++	ep->vpcie3v3 = devm_regulator_get(dev, "vpcie3v3");
++	if (IS_ERR(ep->vpcie3v3))
++		return PTR_ERR(ep->vpcie3v3);
++
++	ep->perst = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ep->perst))
++		return dev_err_probe(dev, PTR_ERR(ep->perst), "no PERST# gpio\n");
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	platform_set_drvdata(pdev, ep);
++
++	ret = devm_request_irq(dev, irq, exynos8890_pcie_irq_handler,
++			       IRQF_SHARED, dev_name(dev), ep);
++	if (ret)
++		return ret;
++
++	return dw_pcie_host_init(&ep->pci.pp);
++}
++
++static const struct of_device_id exynos8890_pcie_of_match[] = {
++	{ .compatible = "samsung,exynos8890-pcie" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, exynos8890_pcie_of_match);
++
++static struct platform_driver exynos8890_pcie_driver = {
++	.probe = exynos8890_pcie_probe,
++	.driver = {
++		.name = "exynos8890-pcie",
++		.of_match_table = exynos8890_pcie_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++module_platform_driver(exynos8890_pcie_driver);
++
++MODULE_DESCRIPTION("Samsung Exynos 8890 PCIe host controller driver (PCIe0/WLAN)");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

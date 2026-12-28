@@ -1,0 +1,13 @@
+# Wi-Fi (Broadcom BCM4359 on Exynos 8890 PCIe0) additions.
+# Merge AFTER nura-m1.fragment.
+#
+# - CONFIG_PCIE_EXYNOS8890=y: probe the PCIe host at boot so the link trains
+#   before userspace needs it.
+# - BRCMFMAC_PCIE is a bool depending on BRCMFMAC, so CFG80211/BRCMFMAC/RFKILL
+#   must be built-in (=y) or olddefconfig caps CFG80211 at =m.
+CONFIG_PCIE_EXYNOS8890=y
+CONFIG_PCI_MSI=y
+CONFIG_RFKILL=y
+CONFIG_CFG80211=y
+CONFIG_BRCMFMAC=y
+CONFIG_BRCMFMAC_PCIE=y
