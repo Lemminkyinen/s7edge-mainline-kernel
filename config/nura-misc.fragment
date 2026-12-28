@@ -1,0 +1,7 @@
+# Misc production additions: zram swap (pmOS zramstart defaults to zstd).
+# ZRAM_BACKEND_* select the LZ4/ZSTD compress+decompress crypto APIs;
+# ZRAM_DEF_COMP_ZSTD picks zstd as the default compressor.
+CONFIG_ZRAM=m
+CONFIG_ZRAM_BACKEND_ZSTD=y
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_ZSTD=y

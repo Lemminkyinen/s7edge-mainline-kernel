@@ -23,3 +23,6 @@
 0013-iio-adc-exynos-add-Exynos-8890-ADC-support.patch
 0014-dt-bindings-mfd-add-maxim-max77854.yaml.patch
 0015-arm64-dts-exynos8890-add-MAX77854-charger-fuel-gauge.patch
+
+# 5. Misc fixes
+0016-power-supply-max77854-mark-current-limit-properties-.patch
