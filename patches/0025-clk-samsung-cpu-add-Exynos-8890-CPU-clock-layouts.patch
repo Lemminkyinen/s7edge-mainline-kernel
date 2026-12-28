@@ -1,0 +1,285 @@
+From b202546b061ae5d746d84c4c4f68fd71bf9231c4 Mon Sep 17 00:00:00 2001
+From: Lemminkyinen <jarpe2@hotmail.fi>
+Date: Mon, 28 Dec 2026 19:22:34 +0200
+Subject: [PATCH 25/27] clk: samsung: cpu: add Exynos 8890 CPU clock layouts
+
+Add CPUCLK_LAYOUT_E8890_APOLLO and CPUCLK_LAYOUT_E8890_MNGS to support
+glitch-free CPU frequency scaling on Exynos 8890. Before relocking the
+cluster PLL, switch the user mux (0x0204) and main cluster mux (0x0208)
+to the BUS0_PLL switch clock, update the cluster sub-dividers while
+polling bit 25, then restore the PLL path after lock (or on abort).
+---
+ drivers/clk/samsung/clk-cpu.c | 173 ++++++++++++++++++++++++++++++++++
+ drivers/clk/samsung/clk-cpu.h |  13 +++
+ 2 files changed, 186 insertions(+)
+
+diff --git a/drivers/clk/samsung/clk-cpu.c b/drivers/clk/samsung/clk-cpu.c
+index 37cf47533..c76e4f8b1 100644
+--- a/drivers/clk/samsung/clk-cpu.c
++++ b/drivers/clk/samsung/clk-cpu.c
+@@ -32,6 +32,7 @@
+ #include <linux/delay.h>
+ #include <linux/errno.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/slab.h>
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+@@ -54,6 +55,10 @@ typedef int (*exynos_rate_change_fn_t)(struct clk_notifier_data *ndata,
+  * @div_stat_cpu1: offset of CPU DIV1_STAT register (for checking DIV status)
+  * @mux: offset of MUX register for choosing CPU clock source
+  * @divs: offsets of DIV registers (ACLK, ATCLK, PCLKDBG and PERIPHCLK)
++ * @mux_user: offset of the user MUX_SEL register (for Exynos8890)
++ * @mux_user_stat: offset of the user MUX_STAT register (for Exynos8890)
++ * @e8890_divs: offsets of the Exynos8890 DIV registers
++ * @e8890_div_masks: bit masks for the Exynos8890 DIV registers
+  */
+ struct exynos_cpuclk_regs {
+ 	u32 mux_sel;
+@@ -65,6 +70,11 @@ struct exynos_cpuclk_regs {
+ 
+ 	u32 mux;
+ 	u32 divs[4];
++
++	u32 mux_user;
++	u32 mux_user_stat;
++	u32 e8890_divs[6];
++	u32 e8890_div_masks[6];
+ };
+ 
+ /**
+@@ -72,11 +82,13 @@ struct exynos_cpuclk_regs {
+  * @regs: register offsets for CPU related clocks
+  * @pre_rate_cb: callback to run before CPU clock rate change
+  * @post_rate_cb: callback to run after CPU clock rate change
++ * @abort_rate_cb: callback to run when a CPU clock rate change is aborted
+  */
+ struct exynos_cpuclk_chip {
+ 	const struct exynos_cpuclk_regs		*regs;
+ 	exynos_rate_change_fn_t			pre_rate_cb;
+ 	exynos_rate_change_fn_t			post_rate_cb;
++	exynos_rate_change_fn_t			abort_rate_cb;
+ };
+ 
+ /**
+@@ -564,6 +576,153 @@ static int exynos850_cpuclk_post_rate_change(struct clk_notifier_data *ndata,
+ 	return exynos850_alt_parent_set_max_rate(alt_parent, 0);
+ }
+ 
++/* ---- Exynos8890 ---------------------------------------------------------- */
++
++#define E8890_MUX_SEL_BIT	BIT(12)
++#define E8890_MUX_STAT_SHIFT	12
++#define E8890_MUX_STAT_MASK	GENMASK(1, 0)
++#define E8890_DIV_BUSY_MASK	BIT(25)
++
++static const struct exynos_cpuclk_regs e8890_apollo_cpuclk_regs = {
++	.mux_user		= 0x0204,
++	.mux_user_stat		= 0x0604,
++	.mux_sel		= 0x0208,
++	.mux_stat		= 0x0608,
++	.e8890_divs = { 0x0404, 0x0408, 0x040c, 0x0410, 0x0414, 0 },
++	.e8890_div_masks = { GENMASK(2, 0), GENMASK(3, 0), GENMASK(3, 0),
++			     GENMASK(3, 0), GENMASK(3, 0), 0 },
++};
++
++static const struct exynos_cpuclk_regs e8890_mngs_cpuclk_regs = {
++	.mux_user		= 0x0204,
++	.mux_user_stat		= 0x0604,
++	.mux_sel		= 0x0208,
++	.mux_stat		= 0x0608,
++	.e8890_divs = { 0x0404, 0x0408, 0x040c, 0x041c, 0x0424, 0x0428 },
++	.e8890_div_masks = { GENMASK(3, 0), GENMASK(3, 0), GENMASK(5, 0),
++			     GENMASK(5, 0), GENMASK(5, 0), GENMASK(3, 0) },
++};
++
++/* Wait until the user or main mux has selected the requested parent. */
++static int e8890_wait_mux(void __iomem *stat_reg, unsigned long expected)
++{
++	u32 val;
++	int ret;
++
++	ret = readl_poll_timeout_atomic(stat_reg, val,
++					((val >> E8890_MUX_STAT_SHIFT) &
++					 E8890_MUX_STAT_MASK) == expected,
++					0, MAX_STAB_TIME * USEC_PER_MSEC);
++	if (ret)
++		pr_err("%s: mux stabilization timed out (stat=0x%x)\n",
++		       __func__, val);
++
++	return ret;
++}
++
++/* Handler for pre-rate change notification from parent clock */
++static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
++					     struct exynos_cpuclk *cpuclk)
++{
++	const struct exynos_cpuclk_cfg_data *cfg_data;
++	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
++	void __iomem *base = cpuclk->base;
++	unsigned long flags;
++	u32 mux_reg;
++	size_t i;
++
++	cfg_data = NULL;
++	for (i = 0; i < cpuclk->num_cfgs; i++) {
++		if (cpuclk->cfg[i].prate * 1000 == ndata->new_rate) {
++			cfg_data = &cpuclk->cfg[i];
++			break;
++		}
++	}
++	if (!cfg_data)
++		return -EINVAL;
++
++	spin_lock_irqsave(cpuclk->lock, flags);
++
++	/* Select the user parent first. */
++	mux_reg = readl(base + regs->mux_user);
++	writel(mux_reg | E8890_MUX_SEL_BIT, base + regs->mux_user);
++	if (e8890_wait_mux(base + regs->mux_user_stat, 2)) {
++		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_user);
++		e8890_wait_mux(base + regs->mux_user_stat, 1);
++		spin_unlock_irqrestore(cpuclk->lock, flags);
++		return -ETIMEDOUT;
++	}
++
++	/* Select the alternate parent for the main mux. */
++	mux_reg = readl(base + regs->mux_sel);
++	writel(mux_reg | E8890_MUX_SEL_BIT, base + regs->mux_sel);
++	if (e8890_wait_mux(base + regs->mux_stat, 2)) {
++		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_sel);
++		if (!e8890_wait_mux(base + regs->mux_stat, 1)) {
++			mux_reg = readl(base + regs->mux_user);
++			writel(mux_reg & ~E8890_MUX_SEL_BIT,
++			       base + regs->mux_user);
++			e8890_wait_mux(base + regs->mux_user_stat, 1);
++		}
++		spin_unlock_irqrestore(cpuclk->lock, flags);
++		return -ETIMEDOUT;
++	}
++
++	/* The alternate parent is active now; set the dividers. */
++	for (i = 0; i < ARRAY_SIZE(regs->e8890_divs); i++) {
++		unsigned long off = regs->e8890_divs[i];
++		unsigned long mask = regs->e8890_div_masks[i];
++		unsigned long div;
++		u32 val;
++
++		if (!off)
++			continue;
++
++		if (i < 4)
++			div = (cfg_data->div0 >> (i * 8)) & 0xff;
++		else
++			div = (cfg_data->div1 >> ((i - 4) * 8)) & 0xff;
++
++		val = (readl(base + off) & ~mask) | (div & mask);
++		writel(val, base + off);
++		if (readl_poll_timeout_atomic(base + off, val,
++					      !(val & E8890_DIV_BUSY_MASK),
++					      0, MAX_STAB_TIME * USEC_PER_MSEC))
++			pr_err("%s: divider 0x%lx stabilization timed out\n",
++			       __func__, off);
++	}
++
++	spin_unlock_irqrestore(cpuclk->lock, flags);
++	return 0;
++}
++
++/* Handler for post-rate and aborted-rate change notifications */
++static int exynos8890_cpuclk_post_rate_change(struct clk_notifier_data *ndata,
++					      struct exynos_cpuclk *cpuclk)
++{
++	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
++	void __iomem *base = cpuclk->base;
++	unsigned long flags;
++	u32 mux_reg;
++	int ret;
++
++	spin_lock_irqsave(cpuclk->lock, flags);
++
++	/* Select the main parent (PLL) for the main mux. */
++	mux_reg = readl(base + regs->mux_sel);
++	writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_sel);
++	ret = e8890_wait_mux(base + regs->mux_stat, 1);
++	if (!ret) {
++		/* Select the main parent for the user mux as well. */
++		mux_reg = readl(base + regs->mux_user);
++		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_user);
++		ret = e8890_wait_mux(base + regs->mux_user_stat, 1);
++	}
++
++	spin_unlock_irqrestore(cpuclk->lock, flags);
++	return ret;
++}
++
+ /* -------------------------------------------------------------------------- */
+ 
+ /* Common round rate callback usable for all types of CPU clocks */
+@@ -613,6 +772,8 @@ static int exynos_cpuclk_notifier_cb(struct notifier_block *nb,
+ 		err = cpuclk->chip->pre_rate_cb(ndata, cpuclk);
+ 	else if (event == POST_RATE_CHANGE)
+ 		err = cpuclk->chip->post_rate_cb(ndata, cpuclk);
++	else if (event == ABORT_RATE_CHANGE && cpuclk->chip->abort_rate_cb)
++		err = cpuclk->chip->abort_rate_cb(ndata, cpuclk);
+ 
+ 	return notifier_from_errno(err);
+ }
+@@ -638,6 +799,18 @@ static const struct exynos_cpuclk_chip exynos_clkcpu_chips[] = {
+ 		.pre_rate_cb	= exynos850_cpuclk_pre_rate_change,
+ 		.post_rate_cb	= exynos850_cpuclk_post_rate_change,
+ 	},
++	[CPUCLK_LAYOUT_E8890_APOLLO] = {
++		.regs		= &e8890_apollo_cpuclk_regs,
++		.pre_rate_cb	= exynos8890_cpuclk_pre_rate_change,
++		.post_rate_cb	= exynos8890_cpuclk_post_rate_change,
++		.abort_rate_cb	= exynos8890_cpuclk_post_rate_change,
++	},
++	[CPUCLK_LAYOUT_E8890_MNGS] = {
++		.regs		= &e8890_mngs_cpuclk_regs,
++		.pre_rate_cb	= exynos8890_cpuclk_pre_rate_change,
++		.post_rate_cb	= exynos8890_cpuclk_post_rate_change,
++		.abort_rate_cb	= exynos8890_cpuclk_post_rate_change,
++	},
+ };
+ 
+ /* helper function to register a CPU clock */
+diff --git a/drivers/clk/samsung/clk-cpu.h b/drivers/clk/samsung/clk-cpu.h
+index 892843611..feb56a6ce 100644
+--- a/drivers/clk/samsung/clk-cpu.h
++++ b/drivers/clk/samsung/clk-cpu.h
+@@ -13,18 +13,31 @@
+ /* When ALT parent is active, debug clocks need safe divider values */
+ #define CLK_CPU_NEEDS_DEBUG_ALT_DIV	BIT(1)
+ 
++#define E8890_CPU_DIV0(d0, d1, d2, d3) \
++	(((unsigned long)(d0) & 0xff) | \
++	 (((unsigned long)(d1) & 0xff) << 8) | \
++	 (((unsigned long)(d2) & 0xff) << 16) | \
++	 (((unsigned long)(d3) & 0xff) << 24))
++#define E8890_CPU_DIV1(d4, d5) \
++	(((unsigned long)(d4) & 0xff) | \
++	 (((unsigned long)(d5) & 0xff) << 8))
++
+ /**
+  * enum exynos_cpuclk_layout - CPU clock registers layout compatibility
+  * @CPUCLK_LAYOUT_E4210: Exynos4210 compatible layout
+  * @CPUCLK_LAYOUT_E5433: Exynos5433 compatible layout
+  * @CPUCLK_LAYOUT_E850_CL0: Exynos850 cluster 0 compatible layout
+  * @CPUCLK_LAYOUT_E850_CL1: Exynos850 cluster 1 compatible layout
++ * @CPUCLK_LAYOUT_E8890_APOLLO: Exynos8890 APOLLO compatible layout
++ * @CPUCLK_LAYOUT_E8890_MNGS: Exynos8890 MNGS compatible layout
+  */
+ enum exynos_cpuclk_layout {
+ 	CPUCLK_LAYOUT_E4210,
+ 	CPUCLK_LAYOUT_E5433,
+ 	CPUCLK_LAYOUT_E850_CL0,
+ 	CPUCLK_LAYOUT_E850_CL1,
++	CPUCLK_LAYOUT_E8890_APOLLO,
++	CPUCLK_LAYOUT_E8890_MNGS,
+ };
+ 
+ /**
+-- 
+2.53.0
+

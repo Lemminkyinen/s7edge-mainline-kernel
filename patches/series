@@ -34,3 +34,6 @@
 0022-clk-samsung-exynos8890-propagate-GPU-clock-rate-to-G.patch
 0023-arm64-dts-exynos8890-add-GPU-OPP-table-and-ADC-therm.patch
 0024-arm64-dts-exynos8890-fix-S2MPS16-PMIC-IRQ-pin-gpa3-6.patch
+0025-clk-samsung-cpu-add-Exynos-8890-CPU-clock-layouts.patch
+0026-clk-samsung-exynos8890-register-APOLLO-and-MNGS-CPU-.patch
+0027-arm64-dts-exynos8890-enable-CPU-DVFS-and-thermal-coo.patch

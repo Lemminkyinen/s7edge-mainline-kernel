@@ -1,0 +1,181 @@
+From bb3c618cc2cc50a313cab40b817a51953dd4ae1e Mon Sep 17 00:00:00 2001
+From: Lemminkyinen <jarpe2@hotmail.fi>
+Date: Mon, 28 Dec 2026 19:23:39 +0200
+Subject: [PATCH 26/27] clk: samsung: exynos8890: register APOLLO and MNGS CPU
+ clocks
+
+Expose CLK_APOLLO_CPU and CLK_MNGS_CPU using the Exynos 8890 CPU clock
+layouts with per-frequency cluster sub-divider tables, propagate PLL rate
+changes through mout_{apollo,mngs}_*_pll without reparenting to oscclk,
+and keep the BUS0_PLL switch clock gates critical so PLL relock always
+has a live alternate parent.
+---
+ drivers/clk/samsung/clk-exynos8890.c          | 69 ++++++++++++++++---
+ .../clock/samsung,exynos8890-cmu.h            |  2 +
+ 2 files changed, 63 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-exynos8890.c b/drivers/clk/samsung/clk-exynos8890.c
+index e563720b2..f8168bbe5 100644
+--- a/drivers/clk/samsung/clk-exynos8890.c
++++ b/drivers/clk/samsung/clk-exynos8890.c
+@@ -16,11 +16,12 @@
+ #include <dt-bindings/clock/samsung,exynos8890-cmu.h>
+ 
+ #include "clk.h"
++#include "clk-cpu.h"
+ 
+ /* NOTE: Must be equal to the last clock ID increased by one */
+ #define TOP_NR_CLK	(CLK_GOUT_TOP_SCLK_PROMISE_DISP + 1)
+ #define PERIS_NR_CLK	(CLK_GOUT_PERIS_SCLK_PROMISE_PERIS + 1)
+-#define APOLLO_NR_CLK	(CLK_GOUT_APOLLO_SCLK_PROMISE_APOLLO + 1)
++#define APOLLO_NR_CLK	(CLK_APOLLO_CPU + 1)
+ #define AUD_NR_CLK	(CLK_GOUT_AUD_SCLK_I2S_BCLK + 1)
+ #define BUS0_NR_CLK	(CLK_GOUT_BUS0_ACLK_TREX_P_BUS0 + 1)
+ #define BUS1_NR_CLK	(CLK_GOUT_BUS1_ACLK_TREX_P_BUS1 + 1)
+@@ -34,7 +35,7 @@
+ #define MIF1_NR_CLK	(CLK_GOUT_MIF1_RCLK_DREX + 1)
+ #define MIF2_NR_CLK	(CLK_GOUT_MIF2_RCLK_DREX + 1)
+ #define MIF3_NR_CLK	(CLK_GOUT_MIF3_RCLK_DREX + 1)
+-#define MNGS_NR_CLK	(CLK_GOUT_MNGS_SCLK_PROMISE0_MNGS + 1)
++#define MNGS_NR_CLK	(CLK_MNGS_CPU + 1)
+ #define PERIC0_NR_CLK	(CLK_GOUT_PERIC0_SCLK_PWM + 1)
+ #define PERIC1_NR_CLK	(CLK_GOUT_PERIC1_SCLK_UART5 + 1)
+ 
+@@ -2614,10 +2615,10 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
+ 	     CLK_IGNORE_UNUSED, 0),
+ 	GATE(CLK_GOUT_TOP_SCLK_BUS_PLL_MNGS, "gout_top_sclk_bus_pll_mngs",
+ 	     "dout_top_sclk_bus_pll_mngs", CLK_ENABLE_SCLK_BUS_PLL_MNGS, 0,
+-	     CLK_IGNORE_UNUSED, 0),
++	     CLK_IS_CRITICAL, 0),
+ 	GATE(CLK_GOUT_TOP_SCLK_BUS_PLL_APOLLO, "gout_top_sclk_bus_pll_apollo",
+ 	     "dout_top_sclk_bus_pll_apollo", CLK_ENABLE_SCLK_BUS_PLL_APOLLO, 0,
+-	     CLK_IGNORE_UNUSED, 0),
++	     CLK_IS_CRITICAL, 0),
+ 	GATE(CLK_GOUT_TOP_SCLK_BUS_PLL_MIF, "gout_top_sclk_bus_pll_mif",
+ 	     "mout_top_sclk_bus_pll_mif", CLK_ENABLE_SCLK_BUS_PLL_MIF, 0,
+ 	     CLK_IGNORE_UNUSED, 0),
+@@ -3084,8 +3085,9 @@ PNAME(apollo_mux_apollo_p)		= { "mout_apollo_apollo_pll",
+ 					    "mout_apollo_bus_pll_apollo_user" };
+ 
+ static const struct samsung_mux_clock apollo_mux_clks[] __initconst = {
+-	MUX(CLK_MOUT_APOLLO_APOLLO_PLL, "mout_apollo_apollo_pll",
+-	    apollo_mux_apollo_pll_p, CLK_CON_MUX_APOLLO_PLL, 12, 1),
++	MUX_F(CLK_MOUT_APOLLO_APOLLO_PLL, "mout_apollo_apollo_pll",
++	      apollo_mux_apollo_pll_p, CLK_CON_MUX_APOLLO_PLL, 12, 1,
++	      CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT, 0),
+ 	MUX(CLK_MOUT_APOLLO_BUS_PLL_APOLLO_USER,
+ 	    "mout_apollo_bus_pll_apollo_user", apollo_mux_bus_pll_apollo_user_p,
+ 	    CLK_CON_MUX_BUS_PLL_APOLLO_USER, 12, 1),
+@@ -3168,6 +3170,28 @@ static const struct samsung_gate_clock apollo_gate_clks[] __initconst = {
+ 	     0, CLK_IGNORE_UNUSED, 0),
+ };
+ 
++static const struct exynos_cpuclk_cfg_data exynos8890_apollo_clk_d[] __initconst = {
++	{ 1586000, E8890_CPU_DIV0(3, 7, 11, 11), E8890_CPU_DIV1(7, 0) },
++	{ 1482000, E8890_CPU_DIV0(3, 7, 11, 11), E8890_CPU_DIV1(7, 0) },
++	{ 1378000, E8890_CPU_DIV0(3, 7, 11, 11), E8890_CPU_DIV1(7, 0) },
++	{ 1274000, E8890_CPU_DIV0(3, 7, 11, 11), E8890_CPU_DIV1(7, 0) },
++	{ 1170000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{ 1066000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  962000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  858000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  754000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  650000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  546000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{  442000, E8890_CPU_DIV0(2, 5, 7, 7), E8890_CPU_DIV1(5, 0) },
++	{ 0 }
++};
++
++static const struct samsung_cpu_clock apollo_cpu_clks[] __initconst = {
++	CPU_CLK(CLK_APOLLO_CPU, "apollo_clk", CLK_MOUT_APOLLO_APOLLO_PLL,
++		CLK_MOUT_APOLLO_BUS_PLL_APOLLO_USER, 0, 0x0,
++		CPUCLK_LAYOUT_E8890_APOLLO, exynos8890_apollo_clk_d),
++};
++
+ static const struct samsung_cmu_info apollo_cmu_info __initconst = {
+ 	.pll_clks		= apollo_pll_clks,
+ 	.nr_pll_clks		= ARRAY_SIZE(apollo_pll_clks),
+@@ -3177,6 +3201,8 @@ static const struct samsung_cmu_info apollo_cmu_info __initconst = {
+ 	.nr_div_clks		= ARRAY_SIZE(apollo_div_clks),
+ 	.gate_clks		= apollo_gate_clks,
+ 	.nr_gate_clks		= ARRAY_SIZE(apollo_gate_clks),
++	.cpu_clks		= apollo_cpu_clks,
++	.nr_cpu_clks		= ARRAY_SIZE(apollo_cpu_clks),
+ 	.nr_clk_ids		= APOLLO_NR_CLK,
+ 	.clk_regs		= apollo_clk_regs,
+ 	.nr_clk_regs		= ARRAY_SIZE(apollo_clk_regs),
+@@ -7832,8 +7858,9 @@ PNAME(mngs_mux_mngs_p)			= { "mout_mngs_mngs_pll",
+ 					    "mout_mngs_bus_pll_mngs_user" };
+ 
+ static const struct samsung_mux_clock mngs_mux_clks[] __initconst = {
+-	MUX(CLK_MOUT_MNGS_MNGS_PLL, "mout_mngs_mngs_pll", mngs_mux_mngs_pll_p,
+-	    CLK_CON_MUX_MNGS_PLL, 12, 1),
++	MUX_F(CLK_MOUT_MNGS_MNGS_PLL, "mout_mngs_mngs_pll",
++	      mngs_mux_mngs_pll_p, CLK_CON_MUX_MNGS_PLL, 12, 1,
++	      CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT, 0),
+ 	MUX(CLK_MOUT_MNGS_BUS_PLL_MNGS_USER, "mout_mngs_bus_pll_mngs_user",
+ 	    mngs_mux_bus_pll_mngs_user_p, CLK_CON_MUX_BUS_PLL_MNGS_USER, 12, 1),
+ 	MUX(CLK_MOUT_MNGS_MNGS, "mout_mngs_mngs", mngs_mux_mngs_p,
+@@ -8007,6 +8034,30 @@ static const struct samsung_gate_clock mngs_gate_clks[] __initconst = {
+ 	     0),
+ };
+ 
++static const struct exynos_cpuclk_cfg_data exynos8890_mngs_clk_d[] __initconst = {
++	{ 2080000, E8890_CPU_DIV0(4, 7, 9, 15), E8890_CPU_DIV1(15, 10) },
++	{ 1976000, E8890_CPU_DIV0(4, 7, 9, 15), E8890_CPU_DIV1(15, 10) },
++	{ 1872000, E8890_CPU_DIV0(4, 7, 9, 15), E8890_CPU_DIV1(15, 10) },
++	{ 1768000, E8890_CPU_DIV0(4, 7, 9, 15), E8890_CPU_DIV1(15, 10) },
++	{ 1664000, E8890_CPU_DIV0(4, 7, 7, 15), E8890_CPU_DIV1(15, 10) },
++	{ 1560000, E8890_CPU_DIV0(3, 5, 7, 11), E8890_CPU_DIV1(11, 7) },
++	{ 1456000, E8890_CPU_DIV0(3, 5, 7, 11), E8890_CPU_DIV1(11, 7) },
++	{ 1352000, E8890_CPU_DIV0(3, 5, 7, 11), E8890_CPU_DIV1(11, 7) },
++	{ 1248000, E8890_CPU_DIV0(3, 5, 5, 11), E8890_CPU_DIV1(11, 7) },
++	{ 1144000, E8890_CPU_DIV0(2, 4, 5, 11), E8890_CPU_DIV1(11, 7) },
++	{ 1040000, E8890_CPU_DIV0(2, 4, 5, 7), E8890_CPU_DIV1(7, 5) },
++	{  936000, E8890_CPU_DIV0(2, 4, 5, 7), E8890_CPU_DIV1(7, 5) },
++	{  832000, E8890_CPU_DIV0(2, 4, 3, 7), E8890_CPU_DIV1(7, 5) },
++	{  728000, E8890_CPU_DIV0(2, 4, 3, 7), E8890_CPU_DIV1(5, 5) },
++	{ 0 }
++};
++
++static const struct samsung_cpu_clock mngs_cpu_clks[] __initconst = {
++	CPU_CLK(CLK_MNGS_CPU, "mngs_clk", CLK_MOUT_MNGS_MNGS_PLL,
++		CLK_MOUT_MNGS_BUS_PLL_MNGS_USER, 0, 0x0,
++		CPUCLK_LAYOUT_E8890_MNGS, exynos8890_mngs_clk_d),
++};
++
+ static const struct samsung_cmu_info mngs_cmu_info __initconst = {
+ 	.pll_clks		= mngs_pll_clks,
+ 	.nr_pll_clks		= ARRAY_SIZE(mngs_pll_clks),
+@@ -8016,6 +8067,8 @@ static const struct samsung_cmu_info mngs_cmu_info __initconst = {
+ 	.nr_div_clks		= ARRAY_SIZE(mngs_div_clks),
+ 	.gate_clks		= mngs_gate_clks,
+ 	.nr_gate_clks		= ARRAY_SIZE(mngs_gate_clks),
++	.cpu_clks		= mngs_cpu_clks,
++	.nr_cpu_clks		= ARRAY_SIZE(mngs_cpu_clks),
+ 	.nr_clk_ids		= MNGS_NR_CLK,
+ 	.clk_regs		= mngs_clk_regs,
+ 	.nr_clk_regs		= ARRAY_SIZE(mngs_clk_regs),
+diff --git a/include/dt-bindings/clock/samsung,exynos8890-cmu.h b/include/dt-bindings/clock/samsung,exynos8890-cmu.h
+index 7fb96ba27..3d81cfd4f 100644
+--- a/include/dt-bindings/clock/samsung,exynos8890-cmu.h
++++ b/include/dt-bindings/clock/samsung,exynos8890-cmu.h
+@@ -487,6 +487,7 @@
+ #define CLK_GOUT_APOLLO_PCLK_HPM_APOLLO		25
+ #define CLK_GOUT_APOLLO_SCLK_APOLLO		26
+ #define CLK_GOUT_APOLLO_SCLK_PROMISE_APOLLO	27
++#define CLK_APOLLO_CPU				28
+ 
+ /* aud clocks */
+ #define CLK_MOUT_AUD_AUD_PLL_USER	1
+@@ -1190,6 +1191,7 @@
+ #define CLK_GOUT_MNGS_SCLK_PROMISE2_MNGS	64
+ #define CLK_GOUT_MNGS_SCLK_PROMISE1_MNGS	65
+ #define CLK_GOUT_MNGS_SCLK_PROMISE0_MNGS	66
++#define CLK_MNGS_CPU				67
+ 
+ /* peric0 clocks */
+ #define CLK_MOUT_PERIC0_ACLK_PERIC0_66_USER	1
+-- 
+2.53.0
+

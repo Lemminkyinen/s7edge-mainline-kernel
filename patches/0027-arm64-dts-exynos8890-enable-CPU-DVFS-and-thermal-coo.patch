@@ -1,0 +1,416 @@
+From 72a7486ec7b24b667ae413d07373e141eb6cd836 Mon Sep 17 00:00:00 2001
+From: Lemminkyinen <jarpe2@hotmail.fi>
+Date: Mon, 28 Dec 2026 19:24:31 +0200
+Subject: [PATCH 27/27] arm64: dts: exynos8890: enable CPU DVFS and thermal
+ cooling maps
+
+Wire CLK_APOLLO_CPU (cpu0-3) and CLK_MNGS_CPU (cpu4-7), set the
+BUS0_PLL switch clock dividers to 352 MHz (below all cluster OPPs),
+add conservative OPP tables and S2MPS16 buck3/buck2 supplies for both
+clusters on herolte/hero2lte, and bind passive 85 C cooling maps for
+CPU big, CPU little, and GPU thermal zones.
+---
+ .../boot/dts/exynos/exynos8890-herolte.dts    | 194 ++++++++++++++++++
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi    |  62 ++++++
+ 2 files changed, 256 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+index a4a8108e0..cec568761 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+@@ -134,6 +134,200 @@ opp-650000000 {
+ 			opp-microvolt = <800000>;
+ 		};
+ 	};
++
++	apollo_opp_table: opp-table-apollo {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-442000000 {
++			opp-hz = /bits/ 64 <442000000>;
++			opp-microvolt = <681250>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-546000000 {
++			opp-hz = /bits/ 64 <546000000>;
++			opp-microvolt = <718750>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++			opp-microvolt = <750000>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-754000000 {
++			opp-hz = /bits/ 64 <754000000>;
++			opp-microvolt = <781250>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-858000000 {
++			opp-hz = /bits/ 64 <858000000>;
++			opp-microvolt = <812500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-962000000 {
++			opp-hz = /bits/ 64 <962000000>;
++			opp-microvolt = <850000>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1066000000 {
++			opp-hz = /bits/ 64 <1066000000>;
++			opp-microvolt = <887500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1170000000 {
++			opp-hz = /bits/ 64 <1170000000>;
++			opp-microvolt = <937500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1274000000 {
++			opp-hz = /bits/ 64 <1274000000>;
++			opp-microvolt = <987500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1378000000 {
++			opp-hz = /bits/ 64 <1378000000>;
++			opp-microvolt = <1037500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1482000000 {
++			opp-hz = /bits/ 64 <1482000000>;
++			opp-microvolt = <1100000>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1586000000 {
++			opp-hz = /bits/ 64 <1586000000>;
++			opp-microvolt = <1162500>;
++			clock-latency-ns = <200000>;
++		};
++	};
++
++	mngs_opp_table: opp-table-mngs {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-728000000 {
++			opp-hz = /bits/ 64 <728000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-832000000 {
++			opp-hz = /bits/ 64 <832000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-936000000 {
++			opp-hz = /bits/ 64 <936000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1040000000 {
++			opp-hz = /bits/ 64 <1040000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1144000000 {
++			opp-hz = /bits/ 64 <1144000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1248000000 {
++			opp-hz = /bits/ 64 <1248000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1352000000 {
++			opp-hz = /bits/ 64 <1352000000>;
++			opp-microvolt = <843750>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1456000000 {
++			opp-hz = /bits/ 64 <1456000000>;
++			opp-microvolt = <868750>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1560000000 {
++			opp-hz = /bits/ 64 <1560000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1664000000 {
++			opp-hz = /bits/ 64 <1664000000>;
++			opp-microvolt = <931250>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1768000000 {
++			opp-hz = /bits/ 64 <1768000000>;
++			opp-microvolt = <962500>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1872000000 {
++			opp-hz = /bits/ 64 <1872000000>;
++			opp-microvolt = <1000000>;
++			clock-latency-ns = <200000>;
++		};
++	};
++};
++
++&cpu0 {
++	cpu-supply = <&s2mps16_buck3>;
++	operating-points-v2 = <&apollo_opp_table>;
++};
++
++&cpu1 {
++	cpu-supply = <&s2mps16_buck3>;
++	operating-points-v2 = <&apollo_opp_table>;
++};
++
++&cpu2 {
++	cpu-supply = <&s2mps16_buck3>;
++	operating-points-v2 = <&apollo_opp_table>;
++};
++
++&cpu3 {
++	cpu-supply = <&s2mps16_buck3>;
++	operating-points-v2 = <&apollo_opp_table>;
++};
++
++&cpu4 {
++	cpu-supply = <&s2mps16_buck2>;
++	operating-points-v2 = <&mngs_opp_table>;
++};
++
++&cpu5 {
++	cpu-supply = <&s2mps16_buck2>;
++	operating-points-v2 = <&mngs_opp_table>;
++};
++
++&cpu6 {
++	cpu-supply = <&s2mps16_buck2>;
++	operating-points-v2 = <&mngs_opp_table>;
++};
++
++&cpu7 {
++	cpu-supply = <&s2mps16_buck2>;
++	operating-points-v2 = <&mngs_opp_table>;
+ };
+ 
+ &gpu {
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index 9459a3039..b9264d80b 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -7,6 +7,7 @@
+ 
+ #include <dt-bindings/clock/samsung,exynos8890-cmu.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/thermal/thermal.h>
+ 
+ / {
+ 	compatible = "samsung,exynos8890";
+@@ -79,6 +80,8 @@ cpu0: cpu@100 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu1: cpu@101 {
+@@ -86,6 +89,8 @@ cpu1: cpu@101 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x101>;
+ 			enable-method = "psci";
++			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu2: cpu@102 {
+@@ -93,6 +98,8 @@ cpu2: cpu@102 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x102>;
+ 			enable-method = "psci";
++			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu3: cpu@103 {
+@@ -100,6 +107,8 @@ cpu3: cpu@103 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x103>;
+ 			enable-method = "psci";
++			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		/* Exynos 8890 Mongoose M1 "big" cores (cluster 1) */
+@@ -108,6 +117,8 @@ cpu4: cpu@0 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			clocks = <&cmu_mngs CLK_MNGS_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu5: cpu@1 {
+@@ -115,6 +126,8 @@ cpu5: cpu@1 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x1>;
+ 			enable-method = "psci";
++			clocks = <&cmu_mngs CLK_MNGS_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu6: cpu@2 {
+@@ -122,6 +135,8 @@ cpu6: cpu@2 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x2>;
+ 			enable-method = "psci";
++			clocks = <&cmu_mngs CLK_MNGS_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu7: cpu@3 {
+@@ -129,6 +144,8 @@ cpu7: cpu@3 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x3>;
+ 			enable-method = "psci";
++			clocks = <&cmu_mngs CLK_MNGS_CPU>;
++			#cooling-cells = <2>;
+ 		};
+ 	};
+ 
+@@ -403,6 +420,8 @@ cmu_mngs: clock-controller@11800000 {
+ 			clocks = <&oscclk>,
+ 				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MNGS>;
+ 			clock-names = "oscclk", "bus";
++			assigned-clocks = <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_MNGS>;
++			assigned-clock-rates = <352000000>;
+ 		};
+ 
+ 		cmu_apollo: clock-controller@11900000 {
+@@ -412,6 +431,8 @@ cmu_apollo: clock-controller@11900000 {
+ 			clocks = <&oscclk>,
+ 				 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_APOLLO>;
+ 			clock-names = "oscclk", "bus";
++			assigned-clocks = <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_APOLLO>;
++			assigned-clock-rates = <352000000>;
+ 		};
+ 
+ 		cmu_bus0: clock-controller@13400000 {
+@@ -666,6 +687,8 @@ gpu: gpu@14ac0000 {
+ 				     <GIC_SPI 224 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "job", "mmu", "gpu";
+ 
++			#cooling-cells = <2>;
++
+ 			status = "disabled";
+ 		};
+ 
+@@ -1208,6 +1231,12 @@ cpu-big-thermal {
+ 			thermal-sensors = <&tmu_mngs>;
+ 
+ 			trips {
++				cpu_big_alert: alert {
++					temperature = <85000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
+ 				hot {
+ 					temperature = <95000>;
+ 					hysteresis = <2000>;
+@@ -1220,6 +1249,13 @@ critical {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu_big_alert>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu-little-thermal {
+@@ -1228,6 +1264,12 @@ cpu-little-thermal {
+ 			thermal-sensors = <&tmu_apollo>;
+ 
+ 			trips {
++				cpu_little_alert: alert {
++					temperature = <85000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
+ 				hot {
+ 					temperature = <95000>;
+ 					hysteresis = <2000>;
+@@ -1240,6 +1282,13 @@ critical {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu_little_alert>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		gpu-thermal {
+@@ -1248,6 +1297,12 @@ gpu-thermal {
+ 			thermal-sensors = <&tmu_g3d>;
+ 
+ 			trips {
++				gpu_alert: alert {
++					temperature = <85000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
+ 				hot {
+ 					temperature = <95000>;
+ 					hysteresis = <2000>;
+@@ -1260,6 +1315,13 @@ critical {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu_alert>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		isp-thermal {
+-- 
+2.53.0
+
