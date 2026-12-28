@@ -1,0 +1,162 @@
+From f15e12115a84a6f41e56d186d986fa115ca08c3d Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 19:10:40 +0200
+Subject: [PATCH 23/27] arm64: dts: exynos8890: add GPU OPP table and ADC
+ thermistor thermal zones
+
+---
+ .../boot/dts/exynos/exynos8890-hero2lte.dts   | 84 +++++++++++++++++++
+ .../boot/dts/exynos/exynos8890-herolte.dts    | 35 ++++++++
+ 2 files changed, 119 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+index 831a70360..93b77464a 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+@@ -23,6 +23,90 @@ chosen {
+ 		 */
+ 		dream2lte,sboot-mode = "@D2L-SBOOT-MODE@@@@@@@@@@@@@@@@@";
+ 	};
++
++	battery_therm: battery-thermistor {
++		compatible = "generic-adc-thermal";
++		io-channels = <&exynos_adc 1>;
++		io-channel-names = "sensor-channel";
++		#thermal-sensor-cells = <0>;
++
++		/*
++		 * The ADC scale is 1800 / 4095 mV. Each pair is temperature
++		 * in milli-degrees C and voltage in mV, in descending voltage
++		 * order for thermal-generic-adc.
++		 */
++		temperature-lookup-table = <(-20000) 1631 (-15000) 1576 (-10000) 1514 (-7000) 1477
++					     (-5000) 1449 (-3000) 1419 0 1373 3000 1322
++					     5000 1287 10000 1189 15000 1091 20000 990
++					     25000 886 27000 845 30000 785 33000 728
++					     35000 691 37000 652 40000 602 43000 556
++					     45000 525 47000 495 50000 453 53000 411
++					     55000 386 57000 364 60000 331 65000 282
++					     70000 248 75000 209 80000 178 85000 153
++					     90000 131>;
++	};
++
++	charger_therm: charger-thermistor {
++		compatible = "generic-adc-thermal";
++		io-channels = <&exynos_adc 3>;
++		io-channel-names = "sensor-channel";
++		#thermal-sensor-cells = <0>;
++
++		temperature-lookup-table = <(-20000) 1614 (-15000) 1559 (-10000) 1498 (-7000) 1458
++					     (-5000) 1428 (-3000) 1396 0 1348 3000 1294
++					     5000 1255 10000 1158 15000 1058 20000 956
++					     25000 851 27000 810 30000 752 33000 696
++					     35000 660 37000 621 40000 572 43000 527
++					     45000 498 47000 469 50000 427 53000 386
++					     55000 364 57000 342 60000 311 65000 264
++					     70000 224 75000 190 80000 162>;
++	};
++};
++
++&{/thermal-zones} {
++	battery-adc-thermal {
++		thermal-sensors = <&battery_therm>;
++		polling-delay = <2000>;
++		polling-delay-passive = <0>;
++
++		trips {
++			hot {
++				temperature = <50000>;
++				hysteresis = <2000>;
++				type = "hot";
++			};
++
++			critical {
++				temperature = <65000>;
++				hysteresis = <0>;
++				type = "critical";
++			};
++		};
++	};
++
++	charger-adc-thermal {
++		thermal-sensors = <&charger_therm>;
++		polling-delay = <2000>;
++		polling-delay-passive = <0>;
++
++		trips {
++			hot {
++				temperature = <65000>;
++				hysteresis = <2000>;
++				type = "hot";
++			};
++
++			critical {
++				temperature = <85000>;
++				hysteresis = <0>;
++				type = "critical";
++			};
++		};
++	};
++};
++
++&exynos_adc {
++	vdd-supply = <&s2mps16_ldo3>;
+ };
+ 
+ /*
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+index d85725200..bf60fa10e 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+@@ -100,6 +100,40 @@ vdd_fixed_mmc: regulator-fixed-mmc {
+ 		regulator-min-microvolt = <2800000>;
+ 		regulator-name = "vdd_fixed_mmc";
+ 	};
++
++	gpu_opp_table: opp-table {
++		compatible = "operating-points-v2";
++
++		opp-260000000 {
++			opp-hz = /bits/ 64 <260000000>;
++			opp-microvolt = <700000>;
++		};
++
++		opp-338000000 {
++			opp-hz = /bits/ 64 <338000000>;
++			opp-microvolt = <750000>;
++		};
++
++		opp-419250000 {
++			opp-hz = /bits/ 64 <419250000>;
++			opp-microvolt = <800000>;
++		};
++
++		opp-455000000 {
++			opp-hz = /bits/ 64 <455000000>;
++			opp-microvolt = <800000>;
++		};
++
++		opp-546000000 {
++			opp-hz = /bits/ 64 <546000000>;
++			opp-microvolt = <800000>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++			opp-microvolt = <800000>;
++		};
++	};
+ };
+ 
+ &gpu {
+@@ -108,6 +142,7 @@ &gpu {
+ 	assigned-clock-rates = <455000000>;
+ 
+ 	mali-supply = <&s2mps16_buck6>;
++	operating-points-v2 = <&gpu_opp_table>;
+ 
+ 	status = "okay";
+ };
+-- 
+2.53.0
+

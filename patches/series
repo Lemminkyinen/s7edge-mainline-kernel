@@ -29,3 +29,8 @@
 0017-drm-sysfb-clear-full-framebuffer-when-primary-plane-.patch
 0018-soc-samsung-exynos8890-decon-vclk-add-panel-sleep-wa.patch
 0019-mfd-sec-irq-fix-S2MPS16-interrupt-register-bases.patch
+0020-thermal-samsung-add-Exynos-8890-TMU-sensor-driver.patch
+0021-arm64-dts-exynos8890-add-TMU-nodes-and-thermal-zones.patch
+0022-clk-samsung-exynos8890-propagate-GPU-clock-rate-to-G.patch
+0023-arm64-dts-exynos8890-add-GPU-OPP-table-and-ADC-therm.patch
+0024-arm64-dts-exynos8890-fix-S2MPS16-PMIC-IRQ-pin-gpa3-6.patch

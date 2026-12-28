@@ -1,0 +1,4 @@
+# Exynos 8890 TMU (4 SoC thermal zones) and generic ADC battery/charger thermistors.
+CONFIG_EXYNOS8890_THERMAL=y
+CONFIG_GENERIC_ADC_THERMAL=y
+CONFIG_THERMAL_HWMON=y

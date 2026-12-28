@@ -1,0 +1,38 @@
+From c8fa1dd5f44e8e8c67c1803a36f3859b77c9512a Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 19:10:41 +0200
+Subject: [PATCH 24/27] arm64: dts: exynos8890: fix S2MPS16 PMIC IRQ pin
+ (gpa3-6)
+
+---
+ arch/arm64/boot/dts/exynos/exynos8890-herolte.dts | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+index bf60fa10e..a4a8108e0 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+@@ -219,8 +219,8 @@ &hsi2c_15 {
+ 	pmic@66 {
+ 		compatible = "samsung,s2mps16-pmic";
+ 		reg = <0x66>;
+-		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
+-		interrupt-parent = <&gpa0>;
++		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
++		interrupt-parent = <&gpa3>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&pmic_irq>;
+ 		wakeup-source;
+@@ -567,7 +567,8 @@ key_volup: key-volup-pins {
+ 	pmic_irq: pmic-irq-pins {
+ 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+ 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+-		samsung,pins = "gpa0-3";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pins = "gpa3-6";
+ 	};
+ 
+ 	sd2_cd: sd2-cd-pins {
+-- 
+2.53.0
+

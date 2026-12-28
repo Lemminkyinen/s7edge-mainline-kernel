@@ -75,6 +75,7 @@ make -C "$LINUX_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" de
     "$ROOT/config/nura-m1.fragment" \
     "$ROOT/config/nura-wifi.fragment" \
     "$ROOT/config/nura-batt.fragment" \
+    "$ROOT/config/nura-thermal.fragment" \
     "$ROOT/config/nura-misc.fragment"
 make -C "$LINUX_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
 

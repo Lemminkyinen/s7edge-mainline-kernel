@@ -1,0 +1,168 @@
+From 3cc3523192ffb3bf8c81560c05537ec60a3a8a89 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 19:06:23 +0200
+Subject: [PATCH 20/27] thermal: samsung: add Exynos 8890 TMU sensor driver
+
+---
+ drivers/thermal/samsung/Kconfig          |  12 +++
+ drivers/thermal/samsung/Makefile         |   1 +
+ drivers/thermal/samsung/exynos8890_tmu.c | 118 +++++++++++++++++++++++
+ 3 files changed, 131 insertions(+)
+ create mode 100644 drivers/thermal/samsung/exynos8890_tmu.c
+
+diff --git a/drivers/thermal/samsung/Kconfig b/drivers/thermal/samsung/Kconfig
+index e1e8035d2..bc63092f9 100644
+--- a/drivers/thermal/samsung/Kconfig
++++ b/drivers/thermal/samsung/Kconfig
+@@ -10,3 +10,15 @@ config EXYNOS_THERMAL
+ 	  the TMU, reports temperature and handles cooling action if defined.
+ 	  This driver uses the Exynos core thermal APIs and TMU configuration
+ 	  data from the supported SoCs.
++
++config EXYNOS8890_THERMAL
++	tristate "Exynos8890 thermal management unit driver"
++	depends on THERMAL_OF
++	depends on HAS_IOMEM
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	default ARCH_EXYNOS
++	help
++	  If you say yes here you get support for reading the temperature
++	  sensor of the Exynos8890 TMU blocks. Each block has one probe with
++	  its own calibration data. The TMU has to be enabled by the bootloader;
++	  trip points are polled by the thermal core.
+diff --git a/drivers/thermal/samsung/Makefile b/drivers/thermal/samsung/Makefile
+index f13940715..b0ce79e05 100644
+--- a/drivers/thermal/samsung/Makefile
++++ b/drivers/thermal/samsung/Makefile
+@@ -4,3 +4,4 @@
+ #
+ obj-$(CONFIG_EXYNOS_THERMAL)			+= exynos_thermal.o
+ exynos_thermal-y				:= exynos_tmu.o
++obj-$(CONFIG_EXYNOS8890_THERMAL)		+= exynos8890_tmu.o
+diff --git a/drivers/thermal/samsung/exynos8890_tmu.c b/drivers/thermal/samsung/exynos8890_tmu.c
+new file mode 100644
+index 000000000..5cabf129c
+--- /dev/null
++++ b/drivers/thermal/samsung/exynos8890_tmu.c
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos8890 thermal management unit (TMU) sensor driver
++ *
++ * Each TMU block has one temperature probe with its own fused calibration
++ * data. The bootloader leaves the blocks enabled and the hardware thermal
++ * trip armed, so this driver only reads the probe and leaves trips to the
++ * thermal core, which polls it.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/err.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/thermal.h>
++
++#include "../thermal_hwmon.h"
++
++#define EXYNOS8890_TMU_REG_TRIMINFO	0x00
++#define EXYNOS8890_TMU_REG_CONTROL	0x20
++#define EXYNOS8890_TMU_REG_CURRENT_TEMP	0x40
++
++#define EXYNOS8890_TMU_CALIB_SEL	BIT(23)
++#define EXYNOS8890_TMU_TRIM_25		GENMASK(8, 0)
++#define EXYNOS8890_TMU_TRIM_85		GENMASK(17, 9)
++#define EXYNOS8890_TMU_CORE_EN		BIT(0)
++#define EXYNOS8890_TMU_TEMP_MASK	GENMASK(8, 0)
++
++struct exynos8890_tmu {
++	void __iomem *base;
++	bool two_point;
++	int error1;
++	int error2;
++};
++
++static int exynos8890_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct exynos8890_tmu *tmu = thermal_zone_device_priv(tz);
++	int code = readl(tmu->base + EXYNOS8890_TMU_REG_CURRENT_TEMP) &
++		   EXYNOS8890_TMU_TEMP_MASK;
++
++	if (!code)
++		return -EAGAIN;
++
++	if (tmu->two_point)
++		*temp = (code - tmu->error1) * 60000 /
++			(tmu->error2 - tmu->error1) + 25000;
++	else
++		*temp = (code - tmu->error1) * 1000 + 25000;
++
++	return 0;
++}
++
++static const struct thermal_zone_device_ops exynos8890_tmu_ops = {
++	.get_temp = exynos8890_tmu_get_temp,
++};
++
++static int exynos8890_tmu_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct thermal_zone_device *tzd;
++	struct exynos8890_tmu *tmu;
++	u32 trim;
++
++	tmu = devm_kzalloc(dev, sizeof(*tmu), GFP_KERNEL);
++	if (!tmu)
++		return -ENOMEM;
++
++	tmu->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(tmu->base))
++		return PTR_ERR(tmu->base);
++
++	if (!(readl(tmu->base + EXYNOS8890_TMU_REG_CONTROL) &
++	      EXYNOS8890_TMU_CORE_EN))
++		return dev_err_probe(dev, -ENODEV,
++				     "TMU not enabled by the bootloader\n");
++
++	trim = readl(tmu->base + EXYNOS8890_TMU_REG_TRIMINFO);
++	tmu->two_point = trim & EXYNOS8890_TMU_CALIB_SEL;
++	tmu->error1 = FIELD_GET(EXYNOS8890_TMU_TRIM_25, trim);
++	tmu->error2 = FIELD_GET(EXYNOS8890_TMU_TRIM_85, trim);
++	if (!tmu->error1 ||
++	    (tmu->two_point && tmu->error2 <= tmu->error1)) {
++		dev_warn(dev, "bad trim data %#x\n", trim);
++		return 0;
++	}
++
++	tzd = devm_thermal_of_zone_register(dev, 0, tmu,
++					    &exynos8890_tmu_ops);
++	if (IS_ERR(tzd))
++		return dev_err_probe(dev, PTR_ERR(tzd),
++				     "failed to register thermal sensor\n");
++
++	devm_thermal_add_hwmon_sysfs(dev, tzd);
++
++	return 0;
++}
++
++static const struct of_device_id exynos8890_tmu_match[] = {
++	{ .compatible = "samsung,exynos8890-tmu" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, exynos8890_tmu_match);
++
++static struct platform_driver exynos8890_tmu_driver = {
++	.driver = {
++		.name = "exynos8890-tmu",
++		.of_match_table = exynos8890_tmu_match,
++	},
++	.probe = exynos8890_tmu_probe,
++};
++module_platform_driver(exynos8890_tmu_driver);
++
++MODULE_DESCRIPTION("Exynos8890 TMU sensor driver");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

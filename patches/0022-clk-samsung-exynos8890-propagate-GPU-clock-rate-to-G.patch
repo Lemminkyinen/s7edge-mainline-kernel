@@ -1,0 +1,51 @@
+From 9e9158d2e90042a9d713b138ad4c088594d843a0 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 19:08:02 +0200
+Subject: [PATCH 22/27] clk: samsung: exynos8890: propagate GPU clock rate to
+ G3D PLL
+
+---
+ drivers/clk/samsung/clk-exynos8890.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-exynos8890.c b/drivers/clk/samsung/clk-exynos8890.c
+index 16c4b74e0..e563720b2 100644
+--- a/drivers/clk/samsung/clk-exynos8890.c
++++ b/drivers/clk/samsung/clk-exynos8890.c
+@@ -6709,17 +6709,18 @@ PNAME(g3d_mux_g3d_p)		= { "mout_g3d_g3d_pll_user",
+ 				    "mout_g3d_bus_pll_user" };
+ 
+ static const struct samsung_mux_clock g3d_mux_clks[] __initconst = {
+-	MUX(CLK_MOUT_G3D_G3D_PLL_USER, "mout_g3d_g3d_pll_user",
+-	    g3d_mux_g3d_pll_user_p, CLK_CON_MUX_G3D_PLL_USER, 12, 1),
++	MUX_F(CLK_MOUT_G3D_G3D_PLL_USER, "mout_g3d_g3d_pll_user",
++	      g3d_mux_g3d_pll_user_p, CLK_CON_MUX_G3D_PLL_USER, 12, 1,
++	      CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT, 0),
+ 	MUX(CLK_MOUT_G3D_BUS_PLL_USER, "mout_g3d_bus_pll_user",
+ 	    g3d_mux_bus_pll_user_p, CLK_CON_MUX_BUS_PLL_USER_G3D, 12, 1),
+-	MUX(CLK_MOUT_G3D_G3D, "mout_g3d_g3d", g3d_mux_g3d_p, CLK_CON_MUX_G3D,
+-	    12, 1),
++	MUX_F(CLK_MOUT_G3D_G3D, "mout_g3d_g3d", g3d_mux_g3d_p, CLK_CON_MUX_G3D,
++	      12, 1, CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT, 0),
+ };
+ 
+ static const struct samsung_div_clock g3d_div_clks[] __initconst = {
+-	DIV(CLK_DOUT_G3D_ACLK_G3D, "dout_g3d_aclk_g3d", "mout_g3d_g3d",
+-	    CLK_CON_DIV_ACLK_G3D, 0, 3),
++	DIV_F(CLK_DOUT_G3D_ACLK_G3D, "dout_g3d_aclk_g3d", "mout_g3d_g3d",
++	      CLK_CON_DIV_ACLK_G3D, 0, 3, CLK_SET_RATE_PARENT, 0),
+ 	DIV(CLK_DOUT_G3D_PCLK_G3D, "dout_g3d_pclk_g3d", "dout_g3d_aclk_g3d",
+ 	    CLK_CON_DIV_PCLK_G3D, 0, 3),
+ 	DIV(CLK_DOUT_G3D_SCLK_HPM_G3D, "dout_g3d_sclk_hpm_g3d", "mout_g3d_g3d",
+@@ -6730,7 +6731,7 @@ static const struct samsung_div_clock g3d_div_clks[] __initconst = {
+ 
+ static const struct samsung_gate_clock g3d_gate_clks[] __initconst = {
+ 	GATE(CLK_GOUT_G3D_ACLK_G3D, "gout_g3d_aclk_g3d", "dout_g3d_aclk_g3d",
+-	     CLK_ENABLE_ACLK_G3D, 0, 0, 0),
++	     CLK_ENABLE_ACLK_G3D, 0, CLK_SET_RATE_PARENT, 0),
+ 	GATE(CLK_GOUT_G3D_ACLK_GRAY_DEC, "gout_g3d_aclk_gray_dec",
+ 	     "dout_g3d_aclk_g3d", CLK_ENABLE_ACLK_G3D_BUS, 10,
+ 	     CLK_IGNORE_UNUSED, 0),
+-- 
+2.53.0
+

@@ -1,0 +1,135 @@
+From eb4dca97ff047c98e01e74fd9a174fc7b478360e Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge@localhost>
+Date: Mon, 28 Dec 2026 19:08:00 +0200
+Subject: [PATCH 21/27] arm64: dts: exynos8890: add TMU nodes and thermal zones
+
+---
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi | 105 +++++++++++++++++++++
+ 1 file changed, 105 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index 34449a77c..9459a3039 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -165,6 +165,30 @@ soc: soc@0 {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+ 
++		tmu_mngs: tmu@10060000 {
++			compatible = "samsung,exynos8890-tmu";
++			reg = <0x10060000 0x200>;
++			#thermal-sensor-cells = <0>;
++		};
++
++		tmu_apollo: tmu@10064000 {
++			compatible = "samsung,exynos8890-tmu";
++			reg = <0x10064000 0x200>;
++			#thermal-sensor-cells = <0>;
++		};
++
++		tmu_g3d: tmu@10068000 {
++			compatible = "samsung,exynos8890-tmu";
++			reg = <0x10068000 0x200>;
++			#thermal-sensor-cells = <0>;
++		};
++
++		tmu_isp: tmu@1006c000 {
++			compatible = "samsung,exynos8890-tmu";
++			reg = <0x1006c000 0x200>;
++			#thermal-sensor-cells = <0>;
++		};
++
+ 		exynos_adc: adc@13620000 {
+ 			compatible = "samsung,exynos8890-adc";
+ 			reg = <0x13620000 0x100>;
+@@ -1177,6 +1201,87 @@ pcie0: pcie@157a0000 {
+ 		status = "disabled";
+ 	};
+ 
++	thermal-zones {
++		cpu-big-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_mngs>;
++
++			trips {
++				hot {
++					temperature = <95000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
++
++		cpu-little-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_apollo>;
++
++			trips {
++				hot {
++					temperature = <95000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
++
++		gpu-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_g3d>;
++
++			trips {
++				hot {
++					temperature = <95000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
++
++		isp-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_isp>;
++
++			trips {
++				hot {
++					temperature = <95000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
++	};
+ };
+ 
+ #include "exynos8890-pinctrl.dtsi"
+-- 
+2.53.0
+
