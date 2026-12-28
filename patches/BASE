@@ -1,0 +1,4 @@
+# Upstream base kernel tree and pinned commit
+# Base: mainline Linux 7.3 + Galaxy S7 edge (hero2lte) bring-up patches
+REPO=https://github.com/homecharlygit/samsung-hero2lte-mainline.git
+COMMIT=5562c4b4ea51be66bede95972b6f33d15acd525f

@@ -1,0 +1,27 @@
+# Build outputs & cloned sources
+linux/
+build/
+out/
+modules/
+work/
+docs/
+*.img
+*.img.gz
+*.tgz
+*.tar.gz
+*.log
+
+# Compiled shim artifacts
+shim/shim.elf
+shim/shim.bin
+shim/shim-*.dtb
+shim/dtbs.inc
+shim/dtbs.list
+shim/Image.lz4
+
+# Proprietary firmware blobs (do not commit)
+firmware/blobs/
+firmware/brcm/
+firmware/*.bin
+firmware/*.hcd
+firmware/*.txt
