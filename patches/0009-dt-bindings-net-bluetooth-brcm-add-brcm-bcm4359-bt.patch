@@ -1,0 +1,25 @@
+From 2d14310f0617fb817628191da637698724b5074d Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:55 +0200
+Subject: [PATCH] dt-bindings: net: bluetooth: brcm: add brcm,bcm4359-bt
+
+Add brcm,bcm4359-bt to the Broadcom UART bluetooth compatible enum.
+---
+ .../devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml        | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+index 95501e858..0fc31a5d5 100644
+--- a/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml
+@@ -31,6 +31,7 @@ properties:
+           - brcm,bcm43540-bt
+           - brcm,bcm4335a0
+           - brcm,bcm4349-bt
++          - brcm,bcm4359-bt
+           - cypress,cyw4373a0-bt
+           - infineon,cyw55572-bt
+ 
+-- 
+2.53.0
+

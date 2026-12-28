@@ -1,0 +1,115 @@
+From d621fc30ab0be7819e7ce40d1ab707e75ff23a97 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:55 +0200
+Subject: [PATCH] arm64: dts: exynos8890: enable UART1 and add BCM4359
+ bluetooth node
+
+- serial_1 (uart@14c20000): status okay.
+- herolte.dts (included by hero2lte.dts): &serial_1 with pinctrl-0 =
+  <&uart1_bus &bt_hostwake &bt_btwake &bt_en> and a bluetooth serdev
+  child node (brcm,bcm4359-bt) with shutdown-gpios (gpj1-7),
+  device-wakeup-gpios (gpi2-3), host-wakeup-gpios (gpa2-3) and
+  max-speed 3000000.
+- exynos8890-pinctrl.dtsi: add bt_hostwake, bt_btwake and bt_en pin
+  states.
+---
+ .../boot/dts/exynos/exynos8890-herolte.dts    | 22 +++++++++++++++++++
+ .../boot/dts/exynos/exynos8890-pinctrl.dtsi   | 21 ++++++++++++++++++
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi    |  2 +-
+ 3 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+index 6d27802d5..d85725200 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-herolte.dts
+@@ -574,6 +574,28 @@ &serial_4 {
+ 	status = "okay";
+ };
+ 
++/*
++ * Bluetooth: BCM4359 (BCM4359C0) combo chip on UART1.
++ * Downstream wiring (herolte_common.dtsi bluetooth node): BT_EN gpj1-7,
++ * BT_WAKE gpi2-3, BT_HOST_WAKE gpa2-3. Mirrors the dream2lte Bluetooth
++ * patch (0029) with the 8890 gpios; the serial core instantiates the
++ * serdev child from this node (serial_core.c tty_port_register_device_
++ * attr_serdev), and hci_bcm binds via the brcm,bcm4359-bt OF match.
++ */
++&serial_1 {
++	pinctrl-0 = <&uart1_bus &bt_hostwake &bt_btwake &bt_en>;
++
++	status = "okay";
++
++	bluetooth {
++		compatible = "brcm,bcm4359-bt";
++		shutdown-gpios = <&gpj1 7 GPIO_ACTIVE_HIGH>;
++		device-wakeup-gpios = <&gpi2 3 GPIO_ACTIVE_HIGH>;
++		host-wakeup-gpios = <&gpa2 3 GPIO_ACTIVE_HIGH>;
++		max-speed = <3000000>;
++	};
++};
++
+ /*
+  * WLAN power: WLAN_EN is gpj1-3 (active high), as driven by the vendor
+  * kernel's "samsung,brcm-wlan" node (exynos8890-herolte_common.dtsi).
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
+index 14f8f827e..2bc642ef9 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890-pinctrl.dtsi
+@@ -52,6 +52,13 @@ gpa2: gpa2-gpio-bank {
+ 		#interrupt-cells = <2>;
+ 	};
+ 
++	/* Bluetooth host wake (BCM4359, downstream bt_hostwake) */
++	bt_hostwake: bt-hostwake-pins {
++		samsung,pins = "gpa2-3";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
++
+ 	gpa3: gpa3-gpio-bank {
+ 		gpio-controller;
+ 		#gpio-cells = <2>;
+@@ -174,6 +181,13 @@ gpi2: gpi2-gpio-bank {
+ 		interrupt-controller;
+ 		#interrupt-cells = <2>;
+ 	};
++
++	/* Bluetooth device wake (BCM4359, downstream bt_btwake) */
++	bt_btwake: bt-btwake-pins {
++		samsung,pins = "gpi2-3";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
+ };
+ 
+ &pinctrl_fsys1 {
+@@ -713,6 +727,13 @@ cfg_wlanen: cfg-wlanen-pins {
+ 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+ 		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+ 	};
++
++	/* Bluetooth enable (BCM4359, downstream bt_en) */
++	bt_en: bt-en-pins {
++		samsung,pins = "gpj1-7";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
+ };
+ 
+ &pinctrl_touch {
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index 9ac00bdc3..515ab4d96 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -670,7 +670,7 @@ serial_1: serial@14c20000 {
+ 
+ 			samsung,uart-fifosize = <256>;
+ 
+-			status = "disabled";
++			status = "okay";
+ 		};
+ 
+ 		serial_2: serial@14c30000 {
+-- 
+2.53.0
+

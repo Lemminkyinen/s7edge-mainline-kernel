@@ -1,0 +1,54 @@
+From 74c4c559dbf1bcb9d6e249167a2d491a860af852 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:54 +0200
+Subject: [PATCH] bluetooth: enable BCM4359C0 on Exynos 8890 UART1
+
+- samsung_tty.c: add samsung,exynos8890-uart to the OF match table and
+  the platform id table, reusing EXYNOS8895_SERIAL_DRV_DATA (same UART
+  IP generation as Exynos 8895). Without the match, serial_1 never
+  probes and no serdev child is created.
+- hci_bcm.c: add brcm,bcm4359-bt to bcm_bluetooth_of_match. btbcm.c
+  already identifies LMP subversion 0x6106 as BCM4359C0.
+---
+ drivers/bluetooth/hci_bcm.c      | 1 +
+ drivers/tty/serial/samsung_tty.c | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_bcm.c b/drivers/bluetooth/hci_bcm.c
+index 9a103db7e..e7c29ab64 100644
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -1591,6 +1591,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
+ 	{ .compatible = "brcm,bcm43430a1-bt" },
+ 	{ .compatible = "brcm,bcm43438-bt", .data = &bcm43438_device_data },
+ 	{ .compatible = "brcm,bcm4349-bt", .data = &bcm43438_device_data },
++	{ .compatible = "brcm,bcm4359-bt" },
+ 	{ .compatible = "brcm,bcm43540-bt", .data = &bcm4354_device_data },
+ 	{ .compatible = "brcm,bcm4335a0" },
+ 	{ .compatible = "cypress,cyw4373a0-bt", .data = &cyw4373a0_device_data },
+diff --git a/drivers/tty/serial/samsung_tty.c b/drivers/tty/serial/samsung_tty.c
+index 63d0232df..40cd1029f 100644
+--- a/drivers/tty/serial/samsung_tty.c
++++ b/drivers/tty/serial/samsung_tty.c
+@@ -2619,6 +2619,9 @@ static const struct platform_device_id s3c24xx_serial_driver_ids[] = {
+ 	}, {
+ 		.name		= "gs101-uart",
+ 		.driver_data	= (kernel_ulong_t)GS101_SERIAL_DRV_DATA,
++	}, {
++		.name		= "exynos8890-uart",
++		.driver_data	= (kernel_ulong_t)EXYNOS8895_SERIAL_DRV_DATA,
+ 	}, {
+ 		.name		= "exynos8895-uart",
+ 		.driver_data	= (kernel_ulong_t)EXYNOS8895_SERIAL_DRV_DATA,
+@@ -2645,6 +2648,8 @@ static const struct of_device_id s3c24xx_uart_dt_match[] = {
+ 		.data = ARTPEC8_SERIAL_DRV_DATA },
+ 	{ .compatible = "google,gs101-uart",
+ 		.data = GS101_SERIAL_DRV_DATA },
++	{ .compatible = "samsung,exynos8890-uart",
++		.data = EXYNOS8895_SERIAL_DRV_DATA },
+ 	{ .compatible = "samsung,exynos8895-uart",
+ 		.data = EXYNOS8895_SERIAL_DRV_DATA },
+ 	{},
+-- 
+2.53.0
+
