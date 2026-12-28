@@ -1,0 +1,55 @@
+From 34bcb18b336227c8ffd8a2d89e125e2ac02d1742 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:52 +0200
+Subject: [PATCH] arm64: cputype: add Samsung Mongoose M1 identification
+
+Add ARM_CPU_IMP_SAMSUNG 0x53 and identify the Exynos 8890 Mongoose M1
+big cores by their observed MIDR 0x531f0011 (CPU4-7 on hero2lte):
+implementer 0x53 Samsung, part 0x001. Adds SAMSUNG_CPU_PART_MONGOOSE
+0x001 (part number also used by QCOM ORYON_X1 and FUJITSU A64FX under
+their own implementer IDs - no clash) and MIDR_SAMSUNG_MONGOOSE in the
+usual MIDR_CPU_MODEL() style. No cpufeature entries are added; the M1
+TLBI erratum workaround is applied via config instead of a runtime
+alternative.
+---
+ arch/arm64/include/asm/cputype.h | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/arch/arm64/include/asm/cputype.h b/arch/arm64/include/asm/cputype.h
+index 6002d1d5f..5c909c4b8 100644
+--- a/arch/arm64/include/asm/cputype.h
++++ b/arch/arm64/include/asm/cputype.h
+@@ -62,6 +62,7 @@
+ #define ARM_CPU_IMP_APPLE		0x61
+ #define ARM_CPU_IMP_AMPERE		0xC0
+ #define ARM_CPU_IMP_MICROSOFT		0x6D
++#define ARM_CPU_IMP_SAMSUNG		0x53
+ 
+ #define ARM_CPU_PART_AEM_V8		0xD0F
+ #define ARM_CPU_PART_FOUNDATION		0xD00
+@@ -140,6 +141,14 @@
+ 
+ #define FUJITSU_CPU_PART_A64FX		0x001
+ 
++/*
++ * Samsung Mongoose M1 (Exynos 8890 "big" cores), as reported by CPU4-7:
++ * MIDR 0x531f0011 (implementer 0x53 Samsung, variant 1, architecture 0xf,
++ * part 0x001, revision 1). Part 0x001 also exists for QCOM (ORYON_X1) and
++ * FUJITSU (A64FX) under their own implementer IDs - no clash.
++ */
++#define SAMSUNG_CPU_PART_MONGOOSE	0x001
++
+ #define HISI_CPU_PART_TSV110		0xD01
+ #define HISI_CPU_PART_HIP09			0xD02
+ #define HISI_CPU_PART_HIP12		0xD06
+@@ -237,6 +246,7 @@
+ #define MIDR_NVIDIA_OLYMPUS MIDR_CPU_MODEL(ARM_CPU_IMP_NVIDIA, NVIDIA_CPU_PART_OLYMPUS)
+ #define MIDR_NVIDIA_RIGEL MIDR_CPU_MODEL(ARM_CPU_IMP_NVIDIA, NVIDIA_CPU_PART_RIGEL)
+ #define MIDR_FUJITSU_A64FX MIDR_CPU_MODEL(ARM_CPU_IMP_FUJITSU, FUJITSU_CPU_PART_A64FX)
++#define MIDR_SAMSUNG_MONGOOSE MIDR_CPU_MODEL(ARM_CPU_IMP_SAMSUNG, SAMSUNG_CPU_PART_MONGOOSE)
+ #define MIDR_HISI_TSV110 MIDR_CPU_MODEL(ARM_CPU_IMP_HISI, HISI_CPU_PART_TSV110)
+ #define MIDR_HISI_HIP09 MIDR_CPU_MODEL(ARM_CPU_IMP_HISI, HISI_CPU_PART_HIP09)
+ #define MIDR_HISI_HIP12 MIDR_CPU_MODEL(ARM_CPU_IMP_HISI, HISI_CPU_PART_HIP12)
+-- 
+2.53.0
+

@@ -1,0 +1,78 @@
+From 1330069fd6e0d5d280e6a59d8208b3cdacd64486 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:53 +0200
+Subject: [PATCH] arm64: mm: M1 TLBI erratum WA in
+ wait_linear_map_split_to_ptes()
+
+Review finding: the KPTI init routine wait_linear_map_split_to_ptes()
+(per-CPU, runs on M1 secondaries at boot) contains three bare
+TTBR1_EL1 writes (temp_pgd_phys and swapper_ttb x2) with no TLBI
+invalidation - a site the downstream 3.18 kernel does not have.
+Wrap them with the same tlbi vae1 sequence used by the other
+patched sites (gated by CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM,
+default n = WA enabled).
+---
+ arch/arm64/mm/proc.S | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index 398a7ae38..e9b4f5217 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -325,7 +325,17 @@ SYM_TYPED_FUNC_START(idmap_kpti_install_ng_mappings)
+ 	/* Switch to the temporary page tables on this CPU only */
+ 	__idmap_cpu_set_reserved_ttbr1 x8, x9
+ 	offset_ttbr1 temp_pgd_phys, x8
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum WA around the TTBR1_EL1
++	// write (runs on every CPU, including M1 secondaries, at KPTI init)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, temp_pgd_phys
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	isb
+ 
+ 	mov	temp_pte, x5
+@@ -365,7 +375,17 @@ alternative_else_nop_endif
+ 
+ 	/* We're done: fire up swapper_pg_dir again */
+ 	__idmap_cpu_set_reserved_ttbr1 x8, x9
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum WA around the TTBR1_EL1
++	// write (runs on every CPU, including M1 secondaries, at KPTI init)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, swapper_ttb
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	isb
+ 
+ 	/* Set the flag to zero to indicate that we're all done */
+@@ -480,7 +500,17 @@ scondary_cpu_wait:
+ 	cbnz	w16, 1b
+ 
+ 	/* All done, act like nothing happened */
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum WA around the TTBR1_EL1
++	// write (runs on every CPU, including M1 secondaries, at KPTI init)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, swapper_ttb
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	isb
+ 	ret
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,98 @@
+From 5c8023f09f4668e85ac82ec333a5bb2e74725ee8 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:52 +0200
+Subject: [PATCH] arm64: dts: exynos8890: add Mongoose M1 big cores
+ (cpu@0..cpu@3)
+
+Add the four Exynos 8890 Mongoose M1 cores to the SoC dtsi so PSCI
+can bring them up via S-Boot:
+
+- cpu4..cpu7: cpu@0..cpu@3, reg 0x0..0x3 (MPIDR hwids, matching the
+  downstream Samsung 3.18 exynos8890.dtsi), enable-method psci,
+  compatible "arm,mongoose", "arm,armv8"
+- cpu-map cluster1 { core0..core3 } wires the big cores into the
+  mainline arch_topology parser (cluster id from the clusterN node
+  name, core id from the coreN node name)
+
+No idle states or frequency scaling are added (unverified). The M1
+TLB conflict abort and TTBR1_EL1 TLBI erratum are handled by the
+accompanying code patches.
+---
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi | 49 +++++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index d35f4a58a..e446a3bab 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -48,12 +48,30 @@ core3 {
+ 					cpu = <&cpu3>;
+ 				};
+ 			};
++			cluster1 {
++				core0 {
++					cpu = <&cpu4>;
++				};
++				core1 {
++					cpu = <&cpu5>;
++				};
++				core2 {
++					cpu = <&cpu6>;
++				};
++				core3 {
++					cpu = <&cpu7>;
++				};
++			};
+ 		};
+ 
+ 		/*
+ 		 * The Mongoose M1 cores have an errata, where memory accesses
+ 		 * to certain virtual addresses can trigger a TLB conflict abort,
+-		 * even when running Linux in EL2.
++		 * even when running Linux in EL2. The kernel handles this with
++		 * a TLB conflict abort recovery (DFSC 0x30) and a TLBI
++		 * erratum workaround around TTBR1_EL1 writes; see the m1-cores
++		 * patches. Only PSCI SMP bring-up is described here - no
++		 * idle states or frequency scaling are claimed.
+ 		 */
+ 
+ 		cpu0: cpu@100 {
+@@ -83,6 +101,35 @@ cpu3: cpu@103 {
+ 			reg = <0x103>;
+ 			enable-method = "psci";
+ 		};
++
++		/* Exynos 8890 Mongoose M1 "big" cores (cluster 1) */
++		cpu4: cpu@0 {
++			device_type = "cpu";
++			compatible = "arm,mongoose", "arm,armv8";
++			reg = <0x0>;
++			enable-method = "psci";
++		};
++
++		cpu5: cpu@1 {
++			device_type = "cpu";
++			compatible = "arm,mongoose", "arm,armv8";
++			reg = <0x1>;
++			enable-method = "psci";
++		};
++
++		cpu6: cpu@2 {
++			device_type = "cpu";
++			compatible = "arm,mongoose", "arm,armv8";
++			reg = <0x2>;
++			enable-method = "psci";
++		};
++
++		cpu7: cpu@3 {
++			device_type = "cpu";
++			compatible = "arm,mongoose", "arm,armv8";
++			reg = <0x3>;
++			enable-method = "psci";
++		};
+ 	};
+ 
+ 	oscclk: osc-clock {
+-- 
+2.53.0
+

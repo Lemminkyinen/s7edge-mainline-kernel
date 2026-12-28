@@ -1,0 +1,244 @@
+From e00693ba4c6fe83e0f74108d012823ec5c6ff1a0 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:53 +0200
+Subject: [PATCH] arm64: mongoose M1 TLBI erratum workaround for TTBR1_EL1
+ writes
+
+Port the downstream Samsung 3.18 kernel's M1 TLB erratum workaround
+(CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM, default n = WA enabled) to
+mainline 7.3:
+
+- asm/sysreg.h: write_sysreg_with_tlbi() - tlbi vae1, xzr; dsb nsh;
+  tlbi vae1, xzr; msr; tlbi vae1, xzr around the register write;
+  expands to plain write_sysreg() when the config is set
+- kernel/entry.S: TLBI sequence in the KPTI trampoline macros
+  tramp_map_kernel()/tramp_unmap_kernel() (required because M1 is not
+  in cpufeature.c's kpti_safe_list, so KPTI stays active on M1)
+- mm/context.c cpu_do_switch_mm(): write_sysreg_with_tlbi() for the
+  ASID update (downstream proc.S did the same, unconditionally)
+- include/asm/uaccess.h + asm-uaccess.h: write_sysreg_with_tlbi() /
+  TLBI sequence in the SW TTBR0 PAN paths (compiled out in our config
+  since ARM64_SW_TTBR0_PAN is off; ported for parity with downstream)
+- mm/proc.S idmap_cpu_replace_ttbr1(): TLBI sequence around the final
+  TTBR1_EL1 write (new mainline-only site; the reserved_pg_dir write
+  is already covered by tlbi vmalle1)
+
+head.S's boot-time TTBR1_EL1 load is left plain, exactly as downstream
+does. M1 is deliberately NOT added to the kpti_safe_list: KPTI remains
+active on M1 and the trampoline workaround above keeps it correct.
+---
+ arch/arm64/Kconfig                   | 16 ++++++++++++++++
+ arch/arm64/include/asm/asm-uaccess.h | 18 ++++++++++++++++++
+ arch/arm64/include/asm/sysreg.h      | 24 ++++++++++++++++++++++++
+ arch/arm64/include/asm/uaccess.h     |  7 ++++---
+ arch/arm64/kernel/entry.S            | 20 ++++++++++++++++++++
+ arch/arm64/mm/context.c              |  4 +++-
+ arch/arm64/mm/proc.S                 | 11 +++++++++++
+ 7 files changed, 96 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index 906f408bc..252f482c3 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -1813,6 +1813,22 @@ config UNMAP_KERNEL_AT_EL0
+ 
+ 	  If unsure, say Y.
+ 
++config REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	bool "Remove M1 TLBI erratum workaround, if duplicated at EL2"
++	default n
++	depends on UNMAP_KERNEL_AT_EL0
++	help
++	  The Exynos 8890 Mongoose M1 cores need a TLBI invalidation
++	  around TTBR1_EL1 writes (walk cache/TLB erratum). This workaround
++	  is applied by default (write_sysreg_with_tlbi() in asm/sysreg.h,
++	  the KPTI trampoline macros in kernel/entry.S and the SW TTBR0
++	  PAN macros).
++
++	  In some products the TLBI instruction is executed at EL2, making
++	  the workaround redundant and costly; set this option to remove
++	  it. Mirrors the downstream Samsung 3.18 kernel's
++	  REMOVE_M1_TLBI_ERRATUM_FOR_TVM (default n = workaround enabled).
++
+ config MITIGATE_SPECTRE_BRANCH_HISTORY
+ 	bool "Mitigate Spectre style attacks against branch history" if EXPERT
+ 	default y
+diff --git a/arch/arm64/include/asm/asm-uaccess.h b/arch/arm64/include/asm/asm-uaccess.h
+index 12aa6a283..1c7a2a537 100644
+--- a/arch/arm64/include/asm/asm-uaccess.h
++++ b/arch/arm64/include/asm/asm-uaccess.h
+@@ -19,7 +19,16 @@
+ 	sub	\tmp1, \tmp1, #RESERVED_SWAPPER_OFFSET	// reserved_pg_dir
+ 	msr	ttbr0_el1, \tmp1			// set reserved TTBR0_EL1
+ 	add	\tmp1, \tmp1, #RESERVED_SWAPPER_OFFSET
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 TLB erratum WA (downstream uaccess.h)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, \tmp1		// set reserved ASID
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	isb
+ 	.endm
+ 
+@@ -29,7 +38,16 @@
+ 	mrs	\tmp2, ttbr1_el1
+ 	extr    \tmp2, \tmp2, \tmp1, #48
+ 	ror     \tmp2, \tmp2, #16
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 TLB erratum WA (downstream uaccess.h)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, \tmp2		// set the active ASID
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr0_el1, \tmp1		// set the non-PAN TTBR0_EL1
+ 	isb
+ 	.endm
+diff --git a/arch/arm64/include/asm/sysreg.h b/arch/arm64/include/asm/sysreg.h
+index cec36606f..e03083dc4 100644
+--- a/arch/arm64/include/asm/sysreg.h
++++ b/arch/arm64/include/asm/sysreg.h
+@@ -1158,6 +1158,30 @@
+ 		     : : "rZ" (__val));				\
+ } while (0)
+ 
++/*
++ * Mongoose M1 (Exynos 8890) TLB erratum workaround for TTBR1_EL1
++ * writes, ported from the downstream Samsung 3.18 kernel's
++ * write_sysreg_with_tlbi(): invalidate the EL1 TLB around the write
++ * (tlbi vae1, xzr; dsb nsh; tlbi vae1, xzr; msr; tlbi vae1, xzr).
++ *
++ * CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM removes the workaround where
++ * the TLBI is already handled at EL2 (downstream Kconfig semantics,
++ * default n = workaround enabled).
++ */
++#ifdef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++#define write_sysreg_with_tlbi(v, r) write_sysreg(v, r)
++#else
++#define write_sysreg_with_tlbi(v, r) do {				\
++	u64 __val = (u64)(v);					\
++	asm volatile("tlbi vae1, xzr\n"				\
++		     "dsb nsh\n"					\
++		     "tlbi vae1, xzr\n"				\
++		     "msr " __stringify(r) ", %x0\n"		\
++		     "tlbi vae1, xzr"				\
++		     : : "rZ" (__val));				\
++} while (0)
++#endif
++
+ /*
+  * For registers without architectural names, or simply unsupported by
+  * GAS.
+diff --git a/arch/arm64/include/asm/uaccess.h b/arch/arm64/include/asm/uaccess.h
+index 9f5bd9c69..170ba6d56 100644
+--- a/arch/arm64/include/asm/uaccess.h
++++ b/arch/arm64/include/asm/uaccess.h
+@@ -65,8 +65,8 @@ static inline void __uaccess_ttbr0_disable(void)
+ 	ttbr &= ~TTBRx_EL1_ASID_MASK;
+ 	/* reserved_pg_dir placed before swapper_pg_dir */
+ 	write_sysreg(ttbr - RESERVED_SWAPPER_OFFSET, ttbr0_el1);
+-	/* Set reserved ASID */
+-	write_sysreg(ttbr, ttbr1_el1);
++	/* Set reserved ASID (M1 TLB erratum WA, downstream uaccess.h) */
++	write_sysreg_with_tlbi(ttbr, ttbr1_el1);
+ 	isb();
+ 	local_irq_restore(flags);
+ }
+@@ -87,7 +87,8 @@ static inline void __uaccess_ttbr0_enable(void)
+ 	ttbr1 = read_sysreg(ttbr1_el1);
+ 	ttbr1 &= ~TTBRx_EL1_ASID_MASK;		/* safety measure */
+ 	ttbr1 |= ttbr0 & TTBRx_EL1_ASID_MASK;
+-	write_sysreg(ttbr1, ttbr1_el1);
++	/* M1 TLB erratum WA (downstream uaccess.h) */
++	write_sysreg_with_tlbi(ttbr1, ttbr1_el1);
+ 
+ 	/* Restore user page table */
+ 	write_sysreg(ttbr0, ttbr0_el1);
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index 8d17f61d1..5cf5e4c22 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -633,7 +633,17 @@ SYM_CODE_END(ret_to_user)
+ 	mrs	\tmp, ttbr1_el1
+ 	add	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
+ 	bic	\tmp, \tmp, #USER_ASID_FLAG
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
++	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, \tmp
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ #ifdef CONFIG_QCOM_FALKOR_ERRATUM_1003
+ alternative_if ARM64_WORKAROUND_QCOM_FALKOR_E1003
+ 	/* ASID already in \tmp[63:48] */
+@@ -653,7 +663,17 @@ alternative_else_nop_endif
+ 	mrs	\tmp, ttbr1_el1
+ 	sub	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
+ 	orr	\tmp, \tmp, #USER_ASID_FLAG
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
++	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, \tmp
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	/*
+ 	 * We avoid running the post_ttbr_update_workaround here because
+ 	 * it's only needed by Cavium ThunderX, which requires KPTI to be
+diff --git a/arch/arm64/mm/context.c b/arch/arm64/mm/context.c
+index 0f4a28b87..c5d71a156 100644
+--- a/arch/arm64/mm/context.c
++++ b/arch/arm64/mm/context.c
+@@ -365,7 +365,9 @@ void cpu_do_switch_mm(phys_addr_t pgd_phys, struct mm_struct *mm)
+ 	ttbr1 |= FIELD_PREP(TTBRx_EL1_ASID_MASK, asid);
+ 
+ 	cpu_set_reserved_ttbr0_nosync();
+-	write_sysreg(ttbr1, ttbr1_el1);
++	/* M1 TLB erratum: the downstream 3.18 kernel wraps this TTBR1_EL1
++	 * write in cpu_do_switch_mm() with tlbi vae1; dsb nsh; ... */
++	write_sysreg_with_tlbi(ttbr1, ttbr1_el1);
+ 	write_sysreg(ttbr0, ttbr0_el1);
+ 	isb();
+ 	post_ttbr_update_workaround();
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index 12aacc74f..398a7ae38 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -205,7 +205,18 @@ SYM_TYPED_FUNC_START(idmap_cpu_replace_ttbr1)
+ 	__idmap_cpu_set_reserved_ttbr1 x1, x3
+ 
+ 	offset_ttbr1 x0, x3
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	// Mongoose M1 (Exynos 8890) TLB erratum WA around the TTBR1_EL1
++	// write (the reserved_pg_dir write above is already followed by
++	// tlbi vmalle1 in __idmap_cpu_set_reserved_ttbr1)
++	tlbi	vae1, xzr
++	dsb	nsh
++	tlbi	vae1, xzr
++#endif
+ 	msr	ttbr1_el1, x0
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vae1, xzr
++#endif
+ 	isb
+ 
+ 	ret
+-- 
+2.53.0
+

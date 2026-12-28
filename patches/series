@@ -1,0 +1,9 @@
+# Mainline Linux 7.3 patch series for Samsung Galaxy S7 edge (hero2lte / Exynos 8890)
+# Base: homecharlygit/samsung-hero2lte-mainline @ 5562c4b4ea51be66bede95972b6f33d15acd525f
+
+# 1. Mongoose M1 big cores + errata workarounds
+0001-arm64-dts-exynos8890-add-Mongoose-M1-big-cores-cpu-0.patch
+0002-arm64-cputype-add-Samsung-Mongoose-M1-identification.patch
+0003-arm64-mm-recover-from-M1-TLB-conflict-aborts-DFSC-0x.patch
+0004-arm64-mongoose-M1-TLBI-erratum-workaround-for-TTBR1_.patch
+0005-arm64-mm-M1-TLBI-erratum-WA-in-wait_linear_map_split.patch

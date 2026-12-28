@@ -1,0 +1,76 @@
+From 47cda11c0d247970b281a05da306aaecdc6fc597 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Mon, 28 Dec 2026 17:58:52 +0200
+Subject: [PATCH] arm64: mm: recover from M1 TLB conflict aborts (DFSC 0x30)
+
+The Exynos 8890 Mongoose M1 cores raise a data abort with DFSC 0x30
+("TLB conflict abort") for accesses whose translation is valid.
+Mainline maps that DFSC to do_bad(), which is fatal in kernel mode.
+
+Add do_tlb_conflict() (tlbi vmalle1; dsb nsh; return 0) and use it for
+the DFSC 0x30 fault_info entry, mirroring the downstream Samsung 3.18
+kernel (do_tlb_conflict in mm/fault.c, el1_da_tlb_conflict in
+kernel/entry.S). Returning 0 makes do_mem_abort() return without
+dying, so the faulting instruction is retried from the saved PC.
+
+The hook covers EL1 and EL0 data aborts (both call do_mem_abort());
+instruction aborts cannot raise DFSC 0x30. If the invalidation does
+not clear the conflict the instruction re-aborts in a loop - the same
+accepted risk as downstream.
+---
+ arch/arm64/mm/fault.c | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+index d82118afd..5780db2ea 100644
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -868,6 +868,36 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
+ 	return 1; /* "fault" */
+ }
+ 
++/*
++ * Mongoose M1 (Exynos 8890) TLB conflict erratum recovery, mirroring the
++ * downstream Samsung 3.18 kernel's do_tlb_conflict() (mm/fault.c) and
++ * el1_da_tlb_conflict (kernel/entry.S).
++ *
++ * The M1 can raise a data abort with DFSC 0x30 ("TLB conflict abort")
++ * for memory accesses whose translation is actually valid. Invalidate
++ * all EL1&0 TLB entries and return 0 ("handled"): do_mem_abort() then
++ * returns without dying or notifying, so the aborting instruction is
++ * re-executed from the saved PC and the conflict is gone.
++ *
++ * This fault_info hook covers both EL1 (kernel) and EL0 (user) data
++ * aborts, since both paths call do_mem_abort(). Instruction aborts
++ * cannot raise DFSC 0x30 and need no handling (downstream only patched
++ * the data abort path as well).
++ *
++ * Risk (same as downstream): if the conflict is not cleared by the
++ * invalidation, the instruction re-aborts in a loop. This is accepted
++ * here to mirror downstream behaviour exactly.
++ */
++static int do_tlb_conflict(unsigned long far, unsigned long esr,
++			   struct pt_regs *regs)
++{
++	asm volatile("tlbi vmalle1");
++	asm volatile("dsb nsh");
++
++	return 0;
++}
++NOKPROBE_SYMBOL(do_tlb_conflict);
++
+ static int do_sea(unsigned long far, unsigned long esr, struct pt_regs *regs)
+ {
+ 	const struct fault_info *inf;
+@@ -987,7 +1017,7 @@ static const struct fault_info fault_info[] = {
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 45"			},
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 46"			},
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 47"			},
+-	{ do_bad,		SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
++	{ do_tlb_conflict,	SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"Unsupported atomic hardware update fault"	},
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 50"			},
+ 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 51"			},
+-- 
+2.53.0
+
