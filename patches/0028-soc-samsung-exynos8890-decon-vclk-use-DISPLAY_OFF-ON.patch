@@ -1,0 +1,114 @@
+From 5250f062c368bebd6fca941b3b1b6dd7560b1057 Mon Sep 17 00:00:00 2001
+From: Lemminkyinen <jarpe2@hotmail.fi>
+Date: Mon, 28 Dec 2026 20:04:00 +0200
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: use DISPLAY_OFF/ON
+ without SLEEP_IN on blank
+
+On S6E3HF4 WQHD, entering MIPI DSI SLEEP_IN (0x10) resets panel
+brightness/emission state that requires full MTP-calibrated re-init
+(reading 0xC8 MTP and programming 0xCA/0xB5/0xB1/0xF4) to wake visibly.
+Use DISPLAY_OFF (0x28) / DISPLAY_ON (0x29) synced to vblank instead
+(combined with simpledrm's full-framebuffer clear), keeping S-Boot's
+factory MTP calibration intact so pressing the Power/Volume keys wakes
+the AMOLED display immediately. Also add F0/FC keys and F7 00 latch to
+decon_set_aor() and only invoke it when backlight sysfs is explicitly
+written.
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 38 ++++++++++++++-------
+ 1 file changed, 25 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 836cc377b..5b8845853 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -120,6 +120,7 @@ struct decon_vclk {
+ 	unsigned int recoveries;
+ 	unsigned int failed;
+ 	bool panel_on;
++	bool aor_dirty;
+ 	bool vclk_switched;
+ };
+ 
+@@ -192,11 +193,16 @@ static int dsim_write_long(struct decon_vclk *dv, const u8 *buf, size_t len)
+ 				   DSIM_INTSRC_SFR_PL_FIFO_EMPTY), 100, 20000);
+ }
+ 
++static int decon_wait_transfer_end(struct decon_vclk *dv);
++
+ static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
+ {
+-	static const u8 exit_aor[] = { 0xf0, 0x5a, 0x5a };
+-	static const u8 enter_aor[] = { 0xf0, 0xa5, 0xa5 };
+-	static const u8 te_control[] = { 0x15, 0xf7, 0x03 };
++	static const u8 f0_on[] = { 0xf0, 0x5a, 0x5a };
++	static const u8 fc_on[] = { 0xfc, 0x5a, 0x5a };
++	static const u8 f0_off[] = { 0xf0, 0xa5, 0xa5 };
++	static const u8 fc_off[] = { 0xfc, 0xa5, 0xa5 };
++	static const u8 gamma_update[] = { 0x15, 0xf7, 0x03 };
++	static const u8 gamma_update_l[] = { 0x15, 0xf7, 0x00 };
+ 	unsigned int aor;
+ 	u8 aor_cmd[3];
+ 
+@@ -207,10 +213,16 @@ static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
+ 	aor_cmd[1] = (aor >> 4) & 0xf0;
+ 	aor_cmd[2] = aor & 0xff;
+ 
+-	dsim_write_long(dv, exit_aor, sizeof(exit_aor));
++	if (dv->panel_on)
++		decon_wait_transfer_end(dv);
++
++	dsim_write_long(dv, f0_on, sizeof(f0_on));
++	dsim_write_long(dv, fc_on, sizeof(fc_on));
+ 	dsim_write_long(dv, aor_cmd, sizeof(aor_cmd));
+-	dsim_dcs(dv, te_control[0], te_control[1], te_control[2]);
+-	return dsim_write_long(dv, enter_aor, sizeof(enter_aor));
++	dsim_dcs(dv, gamma_update[0], gamma_update[1], gamma_update[2]);
++	dsim_dcs(dv, gamma_update_l[0], gamma_update_l[1], gamma_update_l[2]);
++	dsim_write_long(dv, fc_off, sizeof(fc_off));
++	return dsim_write_long(dv, f0_off, sizeof(f0_off));
+ }
+ 
+ static void decon_panel_off_locked(struct decon_vclk *dv)
+@@ -218,11 +230,11 @@ static void decon_panel_off_locked(struct decon_vclk *dv)
+ 	if (!dv->panel_on)
+ 		return;
+ 
++	decon_wait_transfer_end(dv);
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0); /* display off */
+ 	usleep_range(20000, 21000);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0); /* sleep in */
+-	msleep(120);
+ 	dv->panel_on = false;
++	cancel_delayed_work(&dv->watch);
+ }
+ 
+ static void decon_panel_on_locked(struct decon_vclk *dv)
+@@ -230,11 +242,9 @@ static void decon_panel_on_locked(struct decon_vclk *dv)
+ 	if (dv->panel_on)
+ 		return;
+ 
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0); /* sleep out */
+-	msleep(120);
+-	if (dv->bl)
++	decon_wait_transfer_end(dv);
++	if (dv->bl && dv->aor_dirty)
+ 		decon_set_aor(dv, dv->bl->props.brightness);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0); /* TE on */
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0); /* display on */
+ 	dv->panel_on = true;
+ 	dv->failed = 0;
+@@ -366,8 +376,10 @@ static int decon_backlight_update_status(struct backlight_device *bl)
+ 		decon_panel_off_locked(dv);
+ 	} else {
+ 		decon_panel_on_locked(dv);
+-		if (dv->panel_on)
++		if (dv->panel_on) {
++			dv->aor_dirty = true;
+ 			decon_set_aor(dv, bl->props.brightness);
++		}
+ 	}
+ 	mutex_unlock(&decon_panel_lock);
+ 	return 0;
+-- 
+2.53.0
+

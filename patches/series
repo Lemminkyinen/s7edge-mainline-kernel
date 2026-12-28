@@ -37,3 +37,4 @@
 0025-clk-samsung-cpu-add-Exynos-8890-CPU-clock-layouts.patch
 0026-clk-samsung-exynos8890-register-APOLLO-and-MNGS-CPU-.patch
 0027-arm64-dts-exynos8890-enable-CPU-DVFS-and-thermal-coo.patch
+0028-soc-samsung-exynos8890-decon-vclk-use-DISPLAY_OFF-ON.patch

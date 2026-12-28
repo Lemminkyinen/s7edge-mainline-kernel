@@ -25,7 +25,7 @@ Hardware-verified on an SM-G935F (`hero2lte`) running `7.3.0-nura-hero2lte-m1`:
 | CPU (8 cores + DVFS) | Working | All 4× Mongoose M1 big (728–1872 MHz) + 4× Cortex-A53 (442–1586 MHz) with `schedutil`, M1 TLB/TTBR1 errata workarounds, and passive thermal cooling |
 | GPU (Mali-T880 + DVFS) | Working | Mainline `panfrost` (`renderD128`), `simple_ondemand` devfreq 260–650 MHz @ 700–800 mV + passive thermal cooling |
 | Thermal sensors | Working | Exynos 8890 TMU (4 SoC zones: `cpu-big`, `cpu-little`, `gpu`, `isp`) + ADC battery & charger thermistors (`hwmon1`–`hwmon7`) |
-| Display, sleep & backlight | Working | `simpledrm` 60 Hz framebuffer with hardware MIPI DSI DCS `DISPLAY_OFF`/`SLEEP_IN` (~131 mA saved on blank) and `/sys/class/backlight/panel` S6E3HF4 AOR dimming |
+| Display, sleep & backlight | Working | `simpledrm` 60 Hz framebuffer with hardware MIPI DSI `DISPLAY_OFF`/`DISPLAY_ON` on blank/wake (Power/Volume keys wake immediately) and `/sys/class/backlight/panel` S6E3HF4 AOR dimming |
 | RTC & wakealarm | Working | `s2mps16-rtc` with fixed PMIC IRQ base & `gpa3-6` GPIO; `hwclock --hctosys` and `wakealarm` IRQs work natively |
 | Wi-Fi (BCM4359) | Working | Exynos 8890 PCIe0 driver + `brcmfmac`, 2.4/5 GHz (firmware packed into initramfs) |
 | Bluetooth (BCM4359C0) | Working | Exynos 8890 UART1 + `hci_bcm` serdev, `hci0` with `BCM4359C0.hcd` loaded |
@@ -100,7 +100,7 @@ verifies the SHA-256 readback before telling you to reboot.
 
 ### 5. Optional Nura / OpenRC runtime cleanup
 
-With the current patch series (`0017`–`0027`), hardware AMOLED display sleep,
+With the current patch series (`0017`–`0028`), hardware AMOLED display blank/wake,
 `/sys/class/backlight/panel`, and `s2mps16-rtc` IRQs (`hwclock --hctosys`) all
 work natively in the kernel — no userspace workarounds are needed for new
 builds.
@@ -119,9 +119,10 @@ available for older kernel builds.
   echo 1500000 | sudo tee /sys/class/power_supply/max77854-charger/input_current_limit
   ```
 - **Display sleep & backlight**: blanking the console puts the AMOLED panel
-  into hardware `DISPLAY_OFF` + `SLEEP_IN`; press a hardware key or run
-  `echo 0 | sudo tee /sys/class/graphics/fb0/blank` to wake it. Adjust panel
-  brightness via `/sys/class/backlight/panel/brightness` (`0`–`2520`).
+  into hardware `DISPLAY_OFF` (`0x28`); press the Power button (or Volume keys)
+  or run `echo 0 | sudo tee /sys/class/graphics/fb0/blank` to wake it back up
+  with `DISPLAY_ON` (`0x29`). Adjust panel brightness via
+  `/sys/class/backlight/panel/brightness` (`0`–`2520`).
 - **Avoid holding keys during boot**: holding Volume Up drops Nura's initramfs
   into the USB telnet debug shell.
 
