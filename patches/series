@@ -43,3 +43,8 @@
 0031-arm64-mm-add-trailing-dsb-nsh-to-M1-TLBI-erratum-wor.patch
 0032-clk-samsung-cpu-fail-on-Exynos-8890-divider-timeout-.patch
 0033-arm64-dts-exynos8890-add-CPU-capacity-dmips-mhz-hint.patch
+0034-clk-samsung-cpu-switch-Exynos-8890-MNGS_EMA_CON-belo.patch
+0035-soc-samsung-exynos8890-decon-vclk-sleep-while-pollin.patch
+0036-PCI-exynos8890-return-IRQ_NONE-when-no-ELBI-interrup.patch
+0037-arm64-dts-exynos8890-relax-idle-thermal-polling-dela.patch
+0038-cpuidle-exynos8890-add-opt-in-PSCI-v0.1-per-core-C2-.patch

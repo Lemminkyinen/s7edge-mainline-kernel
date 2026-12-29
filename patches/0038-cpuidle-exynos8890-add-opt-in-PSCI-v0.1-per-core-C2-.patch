@@ -1,0 +1,281 @@
+From 2a5ea0cb5a079b63a82f98c29e69af0f91e974c5 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 17:25:30 +0200
+Subject: [PATCH 38/38] cpuidle: exynos8890: add opt-in PSCI v0.1 per-core C2
+ driver
+
+Add CONFIG_ARM_EXYNOS8890_CPUIDLE (default n) implementing per-core C2
+local power gating via PMU CPU_CONFIG[3:0] and PSCI v0.1 CPU_SUSPEND
+(0x0010000) for separate Apollo (aff1=1) and Mongoose M1 (aff1=0)
+clusters, using lock-free MMIO inside CPU_PM_CPU_IDLE_ENTER_PARAM_RCU
+and registering a reboot notifier to pause cpuidle on restart/poweroff.
+
+Cluster Power Down (0x01000000) is intentionally deferred because
+downstream firmware expects full context save on a type=0 state.
+---
+ drivers/cpuidle/Kconfig.arm          |  16 ++
+ drivers/cpuidle/Makefile             |   1 +
+ drivers/cpuidle/cpuidle-exynos8890.c | 212 +++++++++++++++++++++++++++
+ 3 files changed, 229 insertions(+)
+ create mode 100644 drivers/cpuidle/cpuidle-exynos8890.c
+
+diff --git a/drivers/cpuidle/Kconfig.arm b/drivers/cpuidle/Kconfig.arm
+index b88b01aa5..5dd07036f 100644
+--- a/drivers/cpuidle/Kconfig.arm
++++ b/drivers/cpuidle/Kconfig.arm
+@@ -101,6 +101,22 @@ config ARM_EXYNOS_CPUIDLE
+ 	help
+ 	  Select this to enable cpuidle for Exynos processors.
+ 
++config ARM_EXYNOS8890_CPUIDLE
++	bool "CPU Idle Driver for Exynos 8890 (PSCI v0.1 C2)"
++	default n
++	depends on ARM64 && ARCH_EXYNOS && ARM_PSCI_FW && CPU_IDLE && OF_ADDRESS
++	select CPU_IDLE_MULTIPLE_DRIVERS
++	select CPU_PM
++	help
++	  Say Y to enable opt-in per-core C2 (local power gating) via Exynos
++	  8890 PMU CPU_CONFIG registers and PSCI v0.1 CPU_SUSPEND (0x0010000).
++	  Separate cpuidle drivers are registered for the Apollo (little) and
++	  Mongoose M1 (big) clusters.
++
++	  Cluster Power Down (CPD) is intentionally not enabled here because
++	  downstream firmware expects PSCI state 0x01000000 with full context
++	  save, which mainline psci_cpu_suspend_enter() treats as retention.
++
+ config ARM_MVEBU_V7_CPUIDLE
+ 	bool "CPU Idle Driver for mvebu v7 family processors"
+ 	depends on (ARCH_MVEBU || COMPILE_TEST) && !ARM64
+diff --git a/drivers/cpuidle/Makefile b/drivers/cpuidle/Makefile
+index 88cbc2a7a..bdfc9328e 100644
+--- a/drivers/cpuidle/Makefile
++++ b/drivers/cpuidle/Makefile
+@@ -24,6 +24,7 @@ obj-$(CONFIG_ARM_ZYNQ_CPUIDLE)		+= cpuidle-zynq.o
+ obj-$(CONFIG_ARM_U8500_CPUIDLE)         += cpuidle-ux500.o
+ obj-$(CONFIG_ARM_AT91_CPUIDLE)          += cpuidle-at91.o
+ obj-$(CONFIG_ARM_EXYNOS_CPUIDLE)        += cpuidle-exynos.o
++obj-$(CONFIG_ARM_EXYNOS8890_CPUIDLE)    += cpuidle-exynos8890.o
+ obj-$(CONFIG_ARM_CPUIDLE)		+= cpuidle-arm.o
+ obj-$(CONFIG_ARM_PSCI_CPUIDLE)		+= cpuidle-psci.o
+ obj-$(CONFIG_ARM_PSCI_CPUIDLE_DOMAIN)	+= cpuidle-psci-domain.o
+diff --git a/drivers/cpuidle/cpuidle-exynos8890.c b/drivers/cpuidle/cpuidle-exynos8890.c
+new file mode 100644
+index 000000000..4f466ff84
+--- /dev/null
++++ b/drivers/cpuidle/cpuidle-exynos8890.c
+@@ -0,0 +1,212 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Opt-in per-core C2 (local power gating) cpuidle driver for Exynos 8890.
++ *
++ * Exynos 8890 ships PSCI v0.1 firmware (cpu_suspend = 0xc4000001) that
++ * requires PMU CPU_CONFIG[3:0] to be cleared before invoking SMC with
++ * power_state = 0x0010000 (type=POWER_DOWN, affinity_level=0). Because the
++ * vendor DT in downstream 3.18 uses custom "exynos,idle-state" nodes rather
++ * than standard "arm,idle-state" nodes, this driver registers separate
++ * Apollo (little, aff1=1) and Mongoose M1 (big, aff1=0) cpuidle drivers
++ * directly without requiring DT idle-state entries.
++ *
++ * Cluster Power Down (CPD) is intentionally NOT implemented here: downstream
++ * PSCI_CLUSTER_SLEEP passes state 0x01000000 (type=0, affinity_level=1) with
++ * a forced __cpu_suspend() context save, whereas mainline
++ * psci_cpu_suspend_enter() treats type=0 as retention (entry_point = 0).
++ * CPD must remain a separate follow-up with explicit context-save handling
++ * after per-core C2 is verified on hardware.
++ *
++ * Latencies match downstream Samsung 3.18 exynos8890.dtsi (summed
++ * entry-latency-us + exit-latency-us per mainline dt_idle_states.c):
++ *   Apollo (cpu0-3, aff1=1): 35 + 90 = 125 us, min-residency = 750 us
++ *   MNGS   (cpu4-7, aff1=0): 30 + 75 = 105 us, min-residency = 2000 us
++ */
++
++#define pr_fmt(fmt) "cpuidle-exynos8890: " fmt
++
++#include <linux/cpuidle.h>
++#include <linux/cpumask.h>
++#include <linux/cpu_pm.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/psci.h>
++#include <linux/reboot.h>
++#include <linux/smp.h>
++
++#include <asm/cpuidle.h>
++#include <asm/cputype.h>
++#include <asm/smp_plat.h>
++#include <asm/tlbflush.h>
++
++#define EXYNOS8890_PSCI_C2_STATE	0x0010000U
++
++#define PMU_CPU_CONFIG_BASE		0x2000U
++#define PMU_CPU_ADDR_OFFSET		0x80U
++#define CPU_LOCAL_PWR_CFG		0xFU
++
++static void __iomem *pmu_base;
++static struct cpumask apollo_cpumask;
++static struct cpumask mngs_cpumask;
++
++static __cpuidle int exynos8890_c2_suspend(u32 state)
++{
++	unsigned int mpidr = cpu_logical_map(smp_processor_id());
++	unsigned int aff1 = MPIDR_AFFINITY_LEVEL(mpidr, 1);
++	unsigned int aff0 = MPIDR_AFFINITY_LEVEL(mpidr, 0);
++	void __iomem *cfg_reg;
++	u32 val;
++	int ret;
++
++	if (aff1 > 1 || aff0 > 3)
++		return -EINVAL;
++
++	cfg_reg = pmu_base + PMU_CPU_CONFIG_BASE +
++		  (((aff1 << 2) | aff0) * PMU_CPU_ADDR_OFFSET);
++
++	/*
++	 * Use raw MMIO instead of regmap_update_bits() because this executes
++	 * inside cpu_pm_enter() idle context where spinlocks and tracing are
++	 * unsafe. Each CPU exclusively owns its 0x80-byte-strided slot.
++	 */
++	val = readl_relaxed(cfg_reg);
++	writel_relaxed(val & ~CPU_LOCAL_PWR_CFG, cfg_reg);
++	/* Ensure the PMU power-down request is visible before the SMC. */
++	wmb();
++
++	ret = psci_cpu_suspend_enter(state);
++	if (ret) {
++		local_flush_tlb_all();
++		val = readl_relaxed(cfg_reg);
++		writel_relaxed(val | CPU_LOCAL_PWR_CFG, cfg_reg);
++		wmb();
++	}
++
++	return ret;
++}
++
++static __cpuidle int exynos8890_enter_idle_state(struct cpuidle_device *dev,
++						 struct cpuidle_driver *drv,
++						 int idx)
++{
++	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(exynos8890_c2_suspend, idx,
++					       EXYNOS8890_PSCI_C2_STATE);
++}
++
++#define EXYNOS8890_WFI_STATE {				\
++	.enter			= exynos8890_enter_idle_state, \
++	.exit_latency		= 1,			\
++	.target_residency	= 1,			\
++	.power_usage		= UINT_MAX,		\
++	.name			= "WFI",		\
++	.desc			= "ARM WFI",		\
++}
++
++#define EXYNOS8890_C2_STATE(_exit_lat, _residency, _desc) {	\
++	.enter			= exynos8890_enter_idle_state,	\
++	.exit_latency		= (_exit_lat),			\
++	.target_residency	= (_residency),			\
++	.flags			= CPUIDLE_FLAG_TIMER_STOP |	\
++				  CPUIDLE_FLAG_RCU_IDLE |	\
++				  CPUIDLE_FLAG_TLB_FLUSHED,	\
++	.name			= "C2",				\
++	.desc			= (_desc),			\
++}
++
++static struct cpuidle_driver exynos8890_apollo_driver = {
++	.name		= "exynos8890_apollo_idle",
++	.owner		= THIS_MODULE,
++	.states[0]	= EXYNOS8890_WFI_STATE,
++	.states[1]	= EXYNOS8890_C2_STATE(125, 750, "Apollo core power down"),
++	.state_count	= 2,
++	.cpumask	= &apollo_cpumask,
++};
++
++static struct cpuidle_driver exynos8890_mngs_driver = {
++	.name		= "exynos8890_mngs_idle",
++	.owner		= THIS_MODULE,
++	.states[0]	= EXYNOS8890_WFI_STATE,
++	.states[1]	= EXYNOS8890_C2_STATE(105, 2000, "MNGS core power down"),
++	.state_count	= 2,
++	.cpumask	= &mngs_cpumask,
++};
++
++static int exynos8890_cpuidle_reboot_notifier(struct notifier_block *nb,
++					      unsigned long event, void *cmd)
++{
++	switch (event) {
++	case SYSTEM_POWER_OFF:
++	case SYS_RESTART:
++		cpuidle_pause();
++		break;
++	default:
++		break;
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block exynos8890_cpuidle_reboot_nb = {
++	.notifier_call = exynos8890_cpuidle_reboot_notifier,
++};
++
++static int __init exynos8890_cpuidle_init(void)
++{
++	struct device_node *np;
++	unsigned int cpu;
++	int ret;
++
++	if (!psci_ops.cpu_suspend)
++		return -ENODEV;
++
++	np = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-pmu");
++	if (!np)
++		return -ENODEV;
++
++	pmu_base = of_iomap(np, 0);
++	of_node_put(np);
++	if (!pmu_base) {
++		pr_err("failed to map Exynos 8890 PMU registers\n");
++		return -ENOMEM;
++	}
++
++	for_each_possible_cpu(cpu) {
++		unsigned int aff1 = MPIDR_AFFINITY_LEVEL(cpu_logical_map(cpu), 1);
++
++		if (aff1 == 1)
++			cpumask_set_cpu(cpu, &apollo_cpumask);
++		else if (aff1 == 0)
++			cpumask_set_cpu(cpu, &mngs_cpumask);
++	}
++
++	if (cpumask_empty(&apollo_cpumask) || cpumask_empty(&mngs_cpumask)) {
++		ret = -ENODEV;
++		goto err_unmap;
++	}
++
++	ret = cpuidle_register(&exynos8890_apollo_driver, NULL);
++	if (ret)
++		goto err_unmap;
++
++	ret = cpuidle_register(&exynos8890_mngs_driver, NULL);
++	if (ret)
++		goto err_unreg_apollo;
++
++	register_reboot_notifier(&exynos8890_cpuidle_reboot_nb);
++	pr_info("registered per-core C2 idle states (PSCI 0x%x)\n",
++		EXYNOS8890_PSCI_C2_STATE);
++	return 0;
++
++err_unreg_apollo:
++	cpuidle_unregister(&exynos8890_apollo_driver);
++err_unmap:
++	iounmap(pmu_base);
++	pmu_base = NULL;
++	return ret;
++}
++device_initcall(exynos8890_cpuidle_init);
+-- 
+2.53.0
+

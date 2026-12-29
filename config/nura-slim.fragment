@@ -1,0 +1,19 @@
+# Bare-bones trimming for hero2lte (Galaxy S7 edge) headless / simpledrm builds.
+# Merge AFTER nura-m1.fragment + nura-wifi.fragment + nura-batt.fragment +
+# nura-thermal.fragment + nura-misc.fragment.
+#
+# Disables unused subsystems (hibernation, dynamic debug, Exynos DRM/audio/GSC/
+# LPASS, and newer-SoC ACPM/mailbox drivers). Leaves simpledrm, panfrost,
+# PCIe/brcmfmac, hci_bcm, MAX77854/max17042, Exynos ADC/TMU, pstore/ramoops,
+# and zram untouched.
+
+# CONFIG_HIBERNATION is not set
+# CONFIG_DYNAMIC_DEBUG is not set
+# CONFIG_DRM_EXYNOS is not set
+# CONFIG_SND_SOC_SAMSUNG is not set
+# CONFIG_VIDEO_SAMSUNG_EXYNOS_GSC is not set
+# CONFIG_MFD_EXYNOS_LPASS is not set
+# CONFIG_EXYNOS_ACPM_PROTOCOL is not set
+# CONFIG_MFD_SEC_ACPM is not set
+# CONFIG_EXYNOS_ACPM_CLK is not set
+# CONFIG_EXYNOS_MBOX is not set

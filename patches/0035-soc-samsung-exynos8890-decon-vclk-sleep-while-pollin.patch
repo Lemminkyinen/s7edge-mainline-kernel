@@ -1,0 +1,29 @@
+From 9cc48c973b892fbfcdb78e708343fbd4c672bec6 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 17:25:28 +0200
+Subject: [PATCH 35/38] soc: samsung: exynos8890-decon-vclk: sleep while
+ polling transfer end
+
+All callers of decon_wait_transfer_end() hold the decon_panel_lock
+mutex in sleepable context. Replace the busy-wait cpu_relax() loop
+(up to 100 ms) with usleep_range(200, 500).
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 72e66b602..c3d45fc85 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -311,7 +311,7 @@ static int decon_wait_transfer_end(struct decon_vclk *dv)
+ 		if (prev && !line)
+ 			return 0;
+ 		prev = line;
+-		cpu_relax();
++		usleep_range(200, 500);
+ 	}
+ 	return -ETIMEDOUT;
+ }
+-- 
+2.53.0
+

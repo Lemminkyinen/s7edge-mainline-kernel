@@ -1,0 +1,56 @@
+From 7009fea845b00280c6709c3bbfe7b11579b90c0a Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 17:25:29 +0200
+Subject: [PATCH 37/38] arm64: dts: exynos8890: relax idle thermal polling
+ delays
+
+Raise idle polling-delay from 1000 ms to 2000 ms on cpu-big, cpu-little,
+and gpu thermal zones and to 5000 ms on isp-thermal, keeping
+polling-delay-passive at 250 ms.
+---
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index a67ec807d..35425dd9a 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -1235,7 +1235,7 @@ pcie0: pcie@157a0000 {
+ 	thermal-zones {
+ 		cpu-big-thermal {
+ 			polling-delay-passive = <250>;
+-			polling-delay = <1000>;
++			polling-delay = <2000>;
+ 			thermal-sensors = <&tmu_mngs>;
+ 
+ 			trips {
+@@ -1268,7 +1268,7 @@ map0 {
+ 
+ 		cpu-little-thermal {
+ 			polling-delay-passive = <250>;
+-			polling-delay = <1000>;
++			polling-delay = <2000>;
+ 			thermal-sensors = <&tmu_apollo>;
+ 
+ 			trips {
+@@ -1301,7 +1301,7 @@ map0 {
+ 
+ 		gpu-thermal {
+ 			polling-delay-passive = <250>;
+-			polling-delay = <1000>;
++			polling-delay = <2000>;
+ 			thermal-sensors = <&tmu_g3d>;
+ 
+ 			trips {
+@@ -1334,7 +1334,7 @@ map0 {
+ 
+ 		isp-thermal {
+ 			polling-delay-passive = <250>;
+-			polling-delay = <1000>;
++			polling-delay = <5000>;
+ 			thermal-sensors = <&tmu_isp>;
+ 
+ 			trips {
+-- 
+2.53.0
+

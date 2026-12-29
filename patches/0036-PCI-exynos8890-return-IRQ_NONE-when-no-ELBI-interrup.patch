@@ -1,0 +1,45 @@
+From 04f219d532abc379fbfe8d49c27dd7cabf3aaa5b Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 17:25:28 +0200
+Subject: [PATCH 36/38] PCI: exynos8890: return IRQ_NONE when no ELBI interrupt
+ is pending
+
+exynos8890_pcie_irq_handler() is registered with IRQF_SHARED, so
+return IRQ_NONE when pulse, level, and special status registers are all
+zero, and write back only non-zero status registers.
+---
+ drivers/pci/controller/dwc/pcie-exynos8890.c | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-exynos8890.c b/drivers/pci/controller/dwc/pcie-exynos8890.c
+index f4d47ea0f..dca6f41e0 100644
+--- a/drivers/pci/controller/dwc/pcie-exynos8890.c
++++ b/drivers/pci/controller/dwc/pcie-exynos8890.c
+@@ -190,10 +190,21 @@ static irqreturn_t exynos8890_pcie_irq_handler(int irq, void *arg)
+ {
+ 	struct exynos8890_pcie *ep = arg;
+ 	void __iomem *elbi = ep->pci.elbi_base;
++	u32 pulse, level, special;
+ 
+-	writel(readl(elbi + PCIE_IRQ_PULSE), elbi + PCIE_IRQ_PULSE);
+-	writel(readl(elbi + PCIE_IRQ_LEVEL), elbi + PCIE_IRQ_LEVEL);
+-	writel(readl(elbi + PCIE_IRQ_SPECIAL), elbi + PCIE_IRQ_SPECIAL);
++	pulse = readl(elbi + PCIE_IRQ_PULSE);
++	level = readl(elbi + PCIE_IRQ_LEVEL);
++	special = readl(elbi + PCIE_IRQ_SPECIAL);
++
++	if (!(pulse | level | special))
++		return IRQ_NONE;
++
++	if (pulse)
++		writel(pulse, elbi + PCIE_IRQ_PULSE);
++	if (level)
++		writel(level, elbi + PCIE_IRQ_LEVEL);
++	if (special)
++		writel(special, elbi + PCIE_IRQ_SPECIAL);
+ 
+ 	return IRQ_HANDLED;
+ }
+-- 
+2.53.0
+

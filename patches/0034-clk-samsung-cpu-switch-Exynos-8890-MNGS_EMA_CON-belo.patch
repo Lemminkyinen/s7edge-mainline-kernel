@@ -1,0 +1,164 @@
+From 90dcec952c7c3379186a2364e4cf65e7cfd38765 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 17:25:27 +0200
+Subject: [PATCH 34/38] clk: samsung: cpu: switch Exynos 8890 MNGS_EMA_CON
+ below 900 mV
+
+Downstream S5E8890-dfs.c dfsbig_set_ema() programs three MNGS_EMA_CON
+(SYSREG_MNGS + 0x0314) values: 0x000E91B9 (>= 1106 mV), 0x001091B9
+(>= 900 mV, left by S-Boot), and 0x001095B9 (< 900 mV). Our
+mngs_opp_table runs 728-1456 MHz below 900 mV (837.5-868.75 mV), so
+leaving 0x001091B9 programmed under-margins SRAM across almost all idle
+time on the Mongoose M1 cluster.
+
+Map 0x11850314 when registering CPUCLK_LAYOUT_E8890_MNGS, widen to
+0x001095B9 in pre_rate_change() before buck2 drops below 900 mV on
+down-scaling, tighten back to 0x001091B9 in post_rate_change() after
+PLL relock on up-scaling, restore the saved value on divider-timeout
+rollback or abort, and initialize it when booting below 1560 MHz.
+---
+ drivers/clk/samsung/clk-cpu.c | 70 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-cpu.c b/drivers/clk/samsung/clk-cpu.c
+index a4f12f264..102e248c4 100644
+--- a/drivers/clk/samsung/clk-cpu.c
++++ b/drivers/clk/samsung/clk-cpu.c
+@@ -79,6 +79,21 @@ struct exynos_cpuclk_regs {
+ 
+ #define E8890_MAX_DIVS		6
+ 
++/*
++ * Exynos 8890 Mongoose M1 SRAM Extra Margin Adjustment (SYSREG_MNGS + 0x0314).
++ * Matches downstream Samsung 3.18 dfsbig_set_ema() (S5E8890-dfs.c):
++ *   >= 1106 mV : 0x000E91B9
++ *   >=  900 mV : 0x001091B9 (value S-Boot leaves programmed)
++ *   <   900 mV : 0x001095B9 (extra SRAM margin for 728-1456 MHz OPPs)
++ *
++ * Our mngs_opp_table uses < 900 mV for rates below 1560 MHz and 900-1000 mV
++ * for 1560-1872 MHz.
++ */
++#define E8890_MNGS_EMA_CON_PA		0x11850314
++#define E8890_MNGS_EMA_GE_900MV		0x001091B9
++#define E8890_MNGS_EMA_LT_900MV		0x001095B9
++#define E8890_MNGS_900MV_RATE_HZ	1560000000UL
++
+ /**
+  * struct exynos_cpuclk_chip - Chip specific data for CPU clock
+  * @regs: register offsets for CPU related clocks
+@@ -122,6 +137,9 @@ struct exynos_cpuclk {
+ 	bool					e8890_mux_switched;
+ 	u8					e8890_divs_dirty_mask;
+ 	u32					e8890_saved_divs[E8890_MAX_DIVS];
++	void __iomem				*e8890_ema_reg;
++	u32					e8890_saved_ema;
++	u32					e8890_pending_ema;
+ 	struct exynos_cpuclk_cfg_data		cfg[] __counted_by(num_cfgs);
+ };
+ 
+@@ -671,6 +689,12 @@ static int e8890_restore_divs(struct exynos_cpuclk *cpuclk)
+ 	return first_err;
+ }
+ 
++static u32 e8890_mngs_ema_for_rate(unsigned long rate_hz)
++{
++	return rate_hz < E8890_MNGS_900MV_RATE_HZ ?
++	       E8890_MNGS_EMA_LT_900MV : E8890_MNGS_EMA_GE_900MV;
++}
++
+ static int e8890_switch_to_pll(struct exynos_cpuclk *cpuclk)
+ {
+ 	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
+@@ -761,6 +785,22 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 	cpuclk->e8890_mux_switched = true;
+ 	cpuclk->e8890_divs_dirty_mask = 0;
+ 
++	/*
++	 * Widen MNGS SRAM EMA while still on BUS0_PLL and before cpufreq-dt
++	 * lowers buck2 below 900 mV on down-scaling. Tightening back to
++	 * 0x001091B9 on up-scaling happens in post_rate_change() after buck2
++	 * is already >= 900 mV and the PLL is locked.
++	 */
++	if (cpuclk->e8890_ema_reg) {
++		u32 target_ema = e8890_mngs_ema_for_rate(ndata->new_rate);
++
++		cpuclk->e8890_saved_ema = readl(cpuclk->e8890_ema_reg);
++		cpuclk->e8890_pending_ema = target_ema;
++		if (target_ema == E8890_MNGS_EMA_LT_900MV &&
++		    cpuclk->e8890_saved_ema != target_ema)
++			writel(target_ema, cpuclk->e8890_ema_reg);
++	}
++
+ 	/* The alternate parent is active now; set the dividers. */
+ 	for (i = 0; i < E8890_MAX_DIVS; i++) {
+ 		unsigned long off = regs->e8890_divs[i];
+@@ -791,8 +831,14 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 			 * overclocked sub-domain.
+ 			 */
+ 			if (!e8890_restore_divs(cpuclk) &&
+-			    !e8890_switch_to_pll(cpuclk))
++			    !e8890_switch_to_pll(cpuclk)) {
++				if (cpuclk->e8890_ema_reg &&
++				    cpuclk->e8890_pending_ema)
++					writel(cpuclk->e8890_saved_ema,
++					       cpuclk->e8890_ema_reg);
++				cpuclk->e8890_pending_ema = 0;
+ 				cpuclk->e8890_mux_switched = false;
++			}
+ 			break;
+ 		}
+ 	}
+@@ -816,6 +862,11 @@ static int exynos8890_cpuclk_post_rate_change(struct clk_notifier_data *ndata,
+ 
+ 	ret = e8890_switch_to_pll(cpuclk);
+ 	if (!ret) {
++		if (cpuclk->e8890_ema_reg && cpuclk->e8890_pending_ema) {
++			writel(cpuclk->e8890_pending_ema,
++			       cpuclk->e8890_ema_reg);
++			cpuclk->e8890_pending_ema = 0;
++		}
+ 		cpuclk->e8890_divs_dirty_mask = 0;
+ 		cpuclk->e8890_mux_switched = false;
+ 	}
+@@ -853,8 +904,12 @@ static int exynos8890_cpuclk_abort_rate_change(struct clk_notifier_data *ndata,
+ 	}
+ 
+ 	ret = e8890_switch_to_pll(cpuclk);
+-	if (!ret)
++	if (!ret) {
++		if (cpuclk->e8890_ema_reg && cpuclk->e8890_pending_ema)
++			writel(cpuclk->e8890_saved_ema, cpuclk->e8890_ema_reg);
++		cpuclk->e8890_pending_ema = 0;
+ 		cpuclk->e8890_mux_switched = false;
++	}
+ 
+ 	spin_unlock_irqrestore(cpuclk->lock, flags);
+ 	return ret;
+@@ -997,6 +1052,15 @@ static int __init exynos_register_cpu_clock(struct samsung_clk_provider *ctx,
+ 	cpuclk->clk_nb.notifier_call = exynos_cpuclk_notifier_cb;
+ 	cpuclk->chip = &exynos_clkcpu_chips[clk_data->reg_layout];
+ 
++	if (clk_data->reg_layout == CPUCLK_LAYOUT_E8890_MNGS) {
++		cpuclk->e8890_ema_reg = ioremap(E8890_MNGS_EMA_CON_PA,
++						sizeof(u32));
++		if (!cpuclk->e8890_ema_reg)
++			pr_warn("%s: failed to map MNGS_EMA_CON\n", __func__);
++		else if (clk_hw_get_rate(parent) < E8890_MNGS_900MV_RATE_HZ)
++			writel(E8890_MNGS_EMA_LT_900MV, cpuclk->e8890_ema_reg);
++	}
++
+ 	ret = clk_notifier_register(parent->clk, &cpuclk->clk_nb);
+ 	if (ret) {
+ 		pr_err("%s: failed to register clock notifier for %s\n",
+@@ -1017,6 +1081,8 @@ static int __init exynos_register_cpu_clock(struct samsung_clk_provider *ctx,
+ unregister_clk_nb:
+ 	clk_notifier_unregister(parent->clk, &cpuclk->clk_nb);
+ free_cpuclk:
++	if (cpuclk->e8890_ema_reg)
++		iounmap(cpuclk->e8890_ema_reg);
+ 	kfree(cpuclk);
+ 	return ret;
+ }
+-- 
+2.53.0
+
