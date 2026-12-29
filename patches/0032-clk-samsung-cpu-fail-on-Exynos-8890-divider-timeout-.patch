@@ -1,0 +1,314 @@
+From 2ecbfd1e963e1613044f2fcb06ede68d515563d4 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 15:48:23 +0200
+Subject: [PATCH 32/33] clk: samsung: cpu: fail on Exynos 8890 divider timeout
+ and restore on abort
+
+Previously exynos8890_cpuclk_pre_rate_change() logged divider busy
+timeouts (E8890_DIV_BUSY_MASK) and still returned 0, and
+abort_rate_cb reused post_rate_change() to switch straight back to
+the old PLL after dividers had already been overwritten for the
+target rate (overclocking cluster sub-domains on an aborted
+down-scale, e.g. 1872 -> 728 MHz).
+
+Save the pre-transition masked divider values, track mux_switched
+and dirty dividers (including failed mux rollback paths), keep
+dirty flags if post_rate_change() fails to return to the PLL,
+propagate divider stabilization timeouts, and restore saved dividers
+while still on BUS0_PLL before switching back to the old PLL on
+rollback/abort (staying on BUS0_PLL if restore itself times out).
+---
+ drivers/clk/samsung/clk-cpu.c | 187 +++++++++++++++++++++++++++++-----
+ 1 file changed, 162 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-cpu.c b/drivers/clk/samsung/clk-cpu.c
+index c76e4f8b1..a4f12f264 100644
+--- a/drivers/clk/samsung/clk-cpu.c
++++ b/drivers/clk/samsung/clk-cpu.c
+@@ -77,6 +77,8 @@ struct exynos_cpuclk_regs {
+ 	u32 e8890_div_masks[6];
+ };
+ 
++#define E8890_MAX_DIVS		6
++
+ /**
+  * struct exynos_cpuclk_chip - Chip specific data for CPU clock
+  * @regs: register offsets for CPU related clocks
+@@ -117,6 +119,9 @@ struct exynos_cpuclk {
+ 	struct notifier_block			clk_nb;
+ 	unsigned long				flags;
+ 	const struct exynos_cpuclk_chip		*chip;
++	bool					e8890_mux_switched;
++	u8					e8890_divs_dirty_mask;
++	u32					e8890_saved_divs[E8890_MAX_DIVS];
+ 	struct exynos_cpuclk_cfg_data		cfg[] __counted_by(num_cfgs);
+ };
+ 
+@@ -620,6 +625,73 @@ static int e8890_wait_mux(void __iomem *stat_reg, unsigned long expected)
+ 	return ret;
+ }
+ 
++static int e8890_wait_div(void __iomem *div_reg, unsigned long off)
++{
++	u32 val;
++	int ret;
++
++	ret = readl_poll_timeout_atomic(div_reg, val,
++					!(val & E8890_DIV_BUSY_MASK),
++					0, MAX_STAB_TIME * USEC_PER_MSEC);
++	if (ret)
++		pr_err("%s: divider 0x%lx stabilization timed out (val=0x%x)\n",
++		       __func__, off, val);
++
++	return ret;
++}
++
++static int e8890_restore_divs(struct exynos_cpuclk *cpuclk)
++{
++	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
++	void __iomem *base = cpuclk->base;
++	int first_err = 0;
++	size_t i;
++
++	for (i = 0; i < E8890_MAX_DIVS; i++) {
++		unsigned long off = regs->e8890_divs[i];
++		unsigned long mask = regs->e8890_div_masks[i];
++		u32 val;
++		int ret;
++
++		if (!off || !(cpuclk->e8890_divs_dirty_mask & BIT(i)))
++			continue;
++
++		val = (readl(base + off) & ~mask) |
++		      (cpuclk->e8890_saved_divs[i] & mask);
++		writel(val, base + off);
++		ret = e8890_wait_div(base + off, off);
++		if (ret) {
++			if (!first_err)
++				first_err = ret;
++			continue;
++		}
++		cpuclk->e8890_divs_dirty_mask &= ~BIT(i);
++	}
++
++	return first_err;
++}
++
++static int e8890_switch_to_pll(struct exynos_cpuclk *cpuclk)
++{
++	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
++	void __iomem *base = cpuclk->base;
++	u32 mux_reg;
++	int ret;
++
++	/* Select the main parent (PLL) for the main mux. */
++	mux_reg = readl(base + regs->mux_sel);
++	writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_sel);
++	ret = e8890_wait_mux(base + regs->mux_stat, 1);
++	if (!ret) {
++		/* Select the main parent for the user mux as well. */
++		mux_reg = readl(base + regs->mux_user);
++		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_user);
++		ret = e8890_wait_mux(base + regs->mux_user_stat, 1);
++	}
++
++	return ret;
++}
++
+ /* Handler for pre-rate change notification from parent clock */
+ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 					     struct exynos_cpuclk *cpuclk)
+@@ -629,6 +701,7 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 	void __iomem *base = cpuclk->base;
+ 	unsigned long flags;
+ 	u32 mux_reg;
++	int ret = 0;
+ 	size_t i;
+ 
+ 	cfg_data = NULL;
+@@ -643,12 +716,21 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 
+ 	spin_lock_irqsave(cpuclk->lock, flags);
+ 
++	if (cpuclk->e8890_mux_switched) {
++		pr_err("%s: previous transition did not complete\n", __func__);
++		spin_unlock_irqrestore(cpuclk->lock, flags);
++		return -EBUSY;
++	}
++
+ 	/* Select the user parent first. */
+ 	mux_reg = readl(base + regs->mux_user);
+ 	writel(mux_reg | E8890_MUX_SEL_BIT, base + regs->mux_user);
+ 	if (e8890_wait_mux(base + regs->mux_user_stat, 2)) {
+ 		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_user);
+-		e8890_wait_mux(base + regs->mux_user_stat, 1);
++		if (e8890_wait_mux(base + regs->mux_user_stat, 1)) {
++			cpuclk->e8890_mux_switched = true;
++			cpuclk->e8890_divs_dirty_mask = 0;
++		}
+ 		spin_unlock_irqrestore(cpuclk->lock, flags);
+ 		return -ETIMEDOUT;
+ 	}
+@@ -657,23 +739,34 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 	mux_reg = readl(base + regs->mux_sel);
+ 	writel(mux_reg | E8890_MUX_SEL_BIT, base + regs->mux_sel);
+ 	if (e8890_wait_mux(base + regs->mux_stat, 2)) {
++		bool recovered = false;
++
+ 		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_sel);
+ 		if (!e8890_wait_mux(base + regs->mux_stat, 1)) {
+ 			mux_reg = readl(base + regs->mux_user);
+ 			writel(mux_reg & ~E8890_MUX_SEL_BIT,
+ 			       base + regs->mux_user);
+-			e8890_wait_mux(base + regs->mux_user_stat, 1);
++			if (!e8890_wait_mux(base + regs->mux_user_stat, 1))
++				recovered = true;
++		}
++		if (!recovered) {
++			/* Fail safe: mark switched so abort/later calls see it. */
++			cpuclk->e8890_mux_switched = true;
++			cpuclk->e8890_divs_dirty_mask = 0;
+ 		}
+ 		spin_unlock_irqrestore(cpuclk->lock, flags);
+ 		return -ETIMEDOUT;
+ 	}
+ 
++	cpuclk->e8890_mux_switched = true;
++	cpuclk->e8890_divs_dirty_mask = 0;
++
+ 	/* The alternate parent is active now; set the dividers. */
+-	for (i = 0; i < ARRAY_SIZE(regs->e8890_divs); i++) {
++	for (i = 0; i < E8890_MAX_DIVS; i++) {
+ 		unsigned long off = regs->e8890_divs[i];
+ 		unsigned long mask = regs->e8890_div_masks[i];
+ 		unsigned long div;
+-		u32 val;
++		u32 old, val;
+ 
+ 		if (!off)
+ 			continue;
+@@ -683,42 +776,86 @@ static int exynos8890_cpuclk_pre_rate_change(struct clk_notifier_data *ndata,
+ 		else
+ 			div = (cfg_data->div1 >> ((i - 4) * 8)) & 0xff;
+ 
+-		val = (readl(base + off) & ~mask) | (div & mask);
++		old = readl(base + off);
++		cpuclk->e8890_saved_divs[i] = old & mask;
++		cpuclk->e8890_divs_dirty_mask |= BIT(i);
++
++		val = (old & ~mask) | (div & mask);
+ 		writel(val, base + off);
+-		if (readl_poll_timeout_atomic(base + off, val,
+-					      !(val & E8890_DIV_BUSY_MASK),
+-					      0, MAX_STAB_TIME * USEC_PER_MSEC))
+-			pr_err("%s: divider 0x%lx stabilization timed out\n",
+-			       __func__, off);
++		ret = e8890_wait_div(base + off, off);
++		if (ret) {
++			/*
++			 * Restore prior dividers before returning to the old
++			 * PLL. If restore fails, leave the cluster on the
++			 * slower BUS0_PLL switch clock instead of risking an
++			 * overclocked sub-domain.
++			 */
++			if (!e8890_restore_divs(cpuclk) &&
++			    !e8890_switch_to_pll(cpuclk))
++				cpuclk->e8890_mux_switched = false;
++			break;
++		}
+ 	}
+ 
+ 	spin_unlock_irqrestore(cpuclk->lock, flags);
+-	return 0;
++	return ret;
+ }
+ 
+-/* Handler for post-rate and aborted-rate change notifications */
++/* Handler for post-rate change notifications */
+ static int exynos8890_cpuclk_post_rate_change(struct clk_notifier_data *ndata,
+ 					      struct exynos_cpuclk *cpuclk)
+ {
+-	const struct exynos_cpuclk_regs * const regs = cpuclk->chip->regs;
+-	void __iomem *base = cpuclk->base;
+ 	unsigned long flags;
+-	u32 mux_reg;
+ 	int ret;
+ 
+ 	spin_lock_irqsave(cpuclk->lock, flags);
++	if (!cpuclk->e8890_mux_switched) {
++		spin_unlock_irqrestore(cpuclk->lock, flags);
++		return 0;
++	}
+ 
+-	/* Select the main parent (PLL) for the main mux. */
+-	mux_reg = readl(base + regs->mux_sel);
+-	writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_sel);
+-	ret = e8890_wait_mux(base + regs->mux_stat, 1);
++	ret = e8890_switch_to_pll(cpuclk);
+ 	if (!ret) {
+-		/* Select the main parent for the user mux as well. */
+-		mux_reg = readl(base + regs->mux_user);
+-		writel(mux_reg & ~E8890_MUX_SEL_BIT, base + regs->mux_user);
+-		ret = e8890_wait_mux(base + regs->mux_user_stat, 1);
++		cpuclk->e8890_divs_dirty_mask = 0;
++		cpuclk->e8890_mux_switched = false;
++	}
++
++	spin_unlock_irqrestore(cpuclk->lock, flags);
++	return ret;
++}
++
++/* Handler for aborted-rate change notifications */
++static int exynos8890_cpuclk_abort_rate_change(struct clk_notifier_data *ndata,
++					       struct exynos_cpuclk *cpuclk)
++{
++	unsigned long flags;
++	int ret;
++
++	spin_lock_irqsave(cpuclk->lock, flags);
++	if (!cpuclk->e8890_mux_switched) {
++		spin_unlock_irqrestore(cpuclk->lock, flags);
++		return 0;
++	}
++
++	/*
++	 * Restore pre-transition dividers while still on BUS0_PLL before
++	 * switching back to the old PLL rate so a failed down-scale cannot
++	 * overclock cluster sub-domains.
++	 */
++	if (cpuclk->e8890_divs_dirty_mask) {
++		ret = e8890_restore_divs(cpuclk);
++		if (ret) {
++			pr_err("%s: keeping cluster on BUS0_PLL after divider restore failure\n",
++			       __func__);
++			spin_unlock_irqrestore(cpuclk->lock, flags);
++			return ret;
++		}
+ 	}
+ 
++	ret = e8890_switch_to_pll(cpuclk);
++	if (!ret)
++		cpuclk->e8890_mux_switched = false;
++
+ 	spin_unlock_irqrestore(cpuclk->lock, flags);
+ 	return ret;
+ }
+@@ -803,13 +940,13 @@ static const struct exynos_cpuclk_chip exynos_clkcpu_chips[] = {
+ 		.regs		= &e8890_apollo_cpuclk_regs,
+ 		.pre_rate_cb	= exynos8890_cpuclk_pre_rate_change,
+ 		.post_rate_cb	= exynos8890_cpuclk_post_rate_change,
+-		.abort_rate_cb	= exynos8890_cpuclk_post_rate_change,
++		.abort_rate_cb	= exynos8890_cpuclk_abort_rate_change,
+ 	},
+ 	[CPUCLK_LAYOUT_E8890_MNGS] = {
+ 		.regs		= &e8890_mngs_cpuclk_regs,
+ 		.pre_rate_cb	= exynos8890_cpuclk_pre_rate_change,
+ 		.post_rate_cb	= exynos8890_cpuclk_post_rate_change,
+-		.abort_rate_cb	= exynos8890_cpuclk_post_rate_change,
++		.abort_rate_cb	= exynos8890_cpuclk_abort_rate_change,
+ 	},
+ };
+ 
+-- 
+2.53.0
+

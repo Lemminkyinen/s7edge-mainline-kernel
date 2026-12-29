@@ -1,0 +1,86 @@
+From 1391c2c02f98122437de3a44270af7cae878de3f Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 15:48:23 +0200
+Subject: [PATCH 33/33] arm64: dts: exynos8890: add CPU capacity-dmips-mhz
+ hints
+
+Without capacity-dmips-mhz, all 8 cores report cpu_capacity 1024 and
+the scheduler treats Cortex-A53 and Mongoose M1 cores identically.
+Add relative hints matching rk3399-base.dtsi (485 for A53, 1024 for
+big out-of-order M1 cores) as a baseline until benchmarked on
+Exynos 8890.
+---
+ arch/arm64/boot/dts/exynos/exynos8890.dtsi | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890.dtsi b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+index b9264d80b..a67ec807d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8890.dtsi
+@@ -80,6 +80,7 @@ cpu0: cpu@100 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <485>;
+ 			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -89,6 +90,7 @@ cpu1: cpu@101 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x101>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <485>;
+ 			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -98,6 +100,7 @@ cpu2: cpu@102 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x102>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <485>;
+ 			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -107,6 +110,7 @@ cpu3: cpu@103 {
+ 			compatible = "arm,cortex-a53";
+ 			reg = <0x103>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <485>;
+ 			clocks = <&cmu_apollo CLK_APOLLO_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -117,6 +121,7 @@ cpu4: cpu@0 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
+ 			clocks = <&cmu_mngs CLK_MNGS_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -126,6 +131,7 @@ cpu5: cpu@1 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x1>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
+ 			clocks = <&cmu_mngs CLK_MNGS_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -135,6 +141,7 @@ cpu6: cpu@2 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x2>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
+ 			clocks = <&cmu_mngs CLK_MNGS_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+@@ -144,6 +151,7 @@ cpu7: cpu@3 {
+ 			compatible = "arm,mongoose", "arm,armv8";
+ 			reg = <0x3>;
+ 			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
+ 			clocks = <&cmu_mngs CLK_MNGS_CPU>;
+ 			#cooling-cells = <2>;
+ 		};
+-- 
+2.53.0
+

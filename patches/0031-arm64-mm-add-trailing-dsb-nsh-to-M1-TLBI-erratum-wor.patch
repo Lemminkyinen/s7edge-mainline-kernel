@@ -1,0 +1,118 @@
+From 52d711e97fd1b288d091f28fae50afd490261627 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 15:48:23 +0200
+Subject: [PATCH 31/33] arm64: mm: add trailing dsb nsh to M1 TLBI erratum
+ workaround
+
+Complete the trailing tlbi vae1, xzr in write_sysreg_with_tlbi(),
+the KPTI trampoline macros, SW TTBR0 PAN macros, and proc.S TTBR1_EL1
+sites with dsb nsh before subsequent isb or TTBR0_EL1 writes, since
+an isb alone does not guarantee local TLBI completion under ARMv8-A.
+Also add a memory clobber to write_sysreg_with_tlbi().
+
+All TTBR1_EL1 write sites in Linux 7.3 were audited; the remaining
+unpatched sites are boot/kexec/hibernate/hyp-stub paths,
+__idmap_cpu_set_reserved_ttbr1 (which already executes tlbi vmalle1;
+dsb nsh; isb), and KVM.
+---
+ arch/arm64/include/asm/asm-uaccess.h | 2 ++
+ arch/arm64/include/asm/sysreg.h      | 5 +++--
+ arch/arm64/kernel/entry.S            | 2 ++
+ arch/arm64/mm/proc.S                 | 4 ++++
+ 4 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/include/asm/asm-uaccess.h b/arch/arm64/include/asm/asm-uaccess.h
+index 1c7a2a537..7e4ed8548 100644
+--- a/arch/arm64/include/asm/asm-uaccess.h
++++ b/arch/arm64/include/asm/asm-uaccess.h
+@@ -28,6 +28,7 @@
+ 	msr	ttbr1_el1, \tmp1		// set reserved ASID
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	isb
+ 	.endm
+@@ -47,6 +48,7 @@
+ 	msr	ttbr1_el1, \tmp2		// set the active ASID
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	msr	ttbr0_el1, \tmp1		// set the non-PAN TTBR0_EL1
+ 	isb
+diff --git a/arch/arm64/include/asm/sysreg.h b/arch/arm64/include/asm/sysreg.h
+index e03083dc4..f5798840d 100644
+--- a/arch/arm64/include/asm/sysreg.h
++++ b/arch/arm64/include/asm/sysreg.h
+@@ -1177,8 +1177,9 @@
+ 		     "dsb nsh\n"					\
+ 		     "tlbi vae1, xzr\n"				\
+ 		     "msr " __stringify(r) ", %x0\n"		\
+-		     "tlbi vae1, xzr"				\
+-		     : : "rZ" (__val));				\
++		     "tlbi vae1, xzr\n"				\
++		     "dsb nsh"					\
++		     : : "rZ" (__val) : "memory");		\
+ } while (0)
+ #endif
+ 
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index 5cf5e4c22..24c5b14e4 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -643,6 +643,7 @@ SYM_CODE_END(ret_to_user)
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ #ifdef CONFIG_QCOM_FALKOR_ERRATUM_1003
+ alternative_if ARM64_WORKAROUND_QCOM_FALKOR_E1003
+@@ -673,6 +674,7 @@ alternative_else_nop_endif
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	/*
+ 	 * We avoid running the post_ttbr_update_workaround here because
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index e9b4f5217..ebb929140 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -216,6 +216,7 @@ SYM_TYPED_FUNC_START(idmap_cpu_replace_ttbr1)
+ 	msr	ttbr1_el1, x0
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	isb
+ 
+@@ -335,6 +336,7 @@ SYM_TYPED_FUNC_START(idmap_kpti_install_ng_mappings)
+ 	msr	ttbr1_el1, temp_pgd_phys
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	isb
+ 
+@@ -385,6 +387,7 @@ alternative_else_nop_endif
+ 	msr	ttbr1_el1, swapper_ttb
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	isb
+ 
+@@ -510,6 +513,7 @@ scondary_cpu_wait:
+ 	msr	ttbr1_el1, swapper_ttb
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	tlbi	vae1, xzr
++	dsb	nsh
+ #endif
+ 	isb
+ 	ret
+-- 
+2.53.0
+

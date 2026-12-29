@@ -1,0 +1,99 @@
+From ec7d5788c2a1d597beb371455b9fb804ee0b4d49 Mon Sep 17 00:00:00 2001
+From: s7edge-builder <s7edge-builder@localhost>
+Date: Tue, 29 Dec 2026 15:48:22 +0200
+Subject: [PATCH 30/33] arm64: mm: cap M1 TLB conflict retries and report fault
+ details
+
+Avoid a silent infinite re-abort loop on Mongoose M1 if a DFSC 0x30
+TLB conflict abort is not cleared by tlbi vmalle1; dsb nsh. Track
+consecutive retries per CPU keyed by (mm, FAR, PC) within a 1s
+window: on EL0 loops reset the counter and return 1 (SIGKILL via
+fault_info), and on EL1 loops keep the counter latched and panic()
+with FAR, ESR, PC (%#llx), and retry count so pstore captures the
+fault instead of wedging the core with IRQs masked. Also add an isb
+after dsb nsh and a memory clobber.
+---
+ arch/arm64/mm/fault.c | 55 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+index 5780db2ea..46df281bc 100644
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -17,8 +17,11 @@
+ #include <linux/hardirq.h>
+ #include <linux/init.h>
+ #include <linux/irqflags.h>
++#include <linux/jiffies.h>
+ #include <linux/kasan.h>
+ #include <linux/kprobes.h>
++#include <linux/panic.h>
++#include <linux/percpu.h>
+ #include <linux/uaccess.h>
+ #include <linux/page-flags.h>
+ #include <linux/sched/signal.h>
+@@ -888,11 +891,59 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
+  * invalidation, the instruction re-aborts in a loop. This is accepted
+  * here to mirror downstream behaviour exactly.
+  */
++#define M1_TLB_CONFLICT_MAX_RETRIES	16
++
++struct m1_tlb_conflict_state {
++	unsigned long mm;
++	unsigned long far;
++	unsigned long pc;
++	unsigned long last_jiffies;
++	unsigned int count;
++};
++
++static DEFINE_PER_CPU(struct m1_tlb_conflict_state, m1_tlb_conflict_state);
++
+ static int do_tlb_conflict(unsigned long far, unsigned long esr,
+ 			   struct pt_regs *regs)
+ {
+-	asm volatile("tlbi vmalle1");
+-	asm volatile("dsb nsh");
++	struct m1_tlb_conflict_state *st;
++	unsigned long flags, mm_key;
++	unsigned int count;
++	bool is_user = user_mode(regs);
++
++	mm_key = is_user ? (unsigned long)current->mm : 0;
++
++	local_irq_save(flags);
++	st = raw_cpu_ptr(&m1_tlb_conflict_state);
++	if (st->mm == mm_key && st->far == far && st->pc == regs->pc &&
++	    !time_after(jiffies, st->last_jiffies + HZ)) {
++		count = ++st->count;
++	} else {
++		st->mm = mm_key;
++		st->far = far;
++		st->pc = regs->pc;
++		count = st->count = 1;
++	}
++	st->last_jiffies = jiffies;
++	if (count >= M1_TLB_CONFLICT_MAX_RETRIES) {
++		if (is_user) {
++			st->count = 0;
++			local_irq_restore(flags);
++			pr_err_ratelimited(
++				"M1 TLB conflict abort loop in EL0 on CPU%d: far=%#lx esr=%#lx pc=%#llx retries=%u\n",
++				raw_smp_processor_id(), far, esr, regs->pc,
++				count);
++			return 1;
++		}
++		local_irq_restore(flags);
++		panic("M1 TLB conflict abort stuck on CPU%d: far=%#lx esr=%#lx pc=%#llx retries=%u\n",
++		      raw_smp_processor_id(), far, esr, regs->pc, count);
++	}
++	local_irq_restore(flags);
++
++	asm volatile("tlbi vmalle1\n"
++		     "dsb nsh\n"
++		     "isb" : : : "memory");
+ 
+ 	return 0;
+ }
+-- 
+2.53.0
+
