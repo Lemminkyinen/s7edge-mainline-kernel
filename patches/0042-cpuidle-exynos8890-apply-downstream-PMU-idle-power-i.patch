@@ -1,0 +1,123 @@
+From 76df6b5642160f175b79371a7ec71504b81ada23 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Tue, 29 Dec 2026 21:14:02 +0200
+Subject: [PATCH] cpuidle: exynos8890: apply downstream PMU idle/power init
+
+Program downstream Exynos 8890 PMU_ALIVE and CMU_MNGS/APOLLO idle
+options during cpuidle init (RMW preserving untouched bits, gated by
+the exynos8890_pmu_init module parameter, default true):
+- UP_SCHEDULER (0x105c0120): bits [1:0] = 0x3
+- MNGS_CPU0..3_OPTION (0x105c2008, stride 0x80): set USE_MEMPWR_FEEDBACK
+- MNGS/APOLLO_L2_OPTION (0x105c2608/0x105c2628): clear BIT(17)|BIT(4), set BIT(16)
+- PWR_CTRL3_MNGS/APOLLO (0x11801028/0x11901028): set BIT(0)|BIT(1), clear [18:16] on MNGS
+- PWR_CTRL4_MNGS (0x1180102c): bits [9:4] = 7, bits [1:0] = 3
+---
+ drivers/cpuidle/cpuidle-exynos8890.c | 81 ++++++++++++++++++++++++++++
+ 1 file changed, 81 insertions(+)
+
+diff --git a/drivers/cpuidle/cpuidle-exynos8890.c b/drivers/cpuidle/cpuidle-exynos8890.c
+index 4f466ff84..f9d3f96c5 100644
+--- a/drivers/cpuidle/cpuidle-exynos8890.c
++++ b/drivers/cpuidle/cpuidle-exynos8890.c
+@@ -50,10 +50,89 @@
+ #define PMU_CPU_ADDR_OFFSET		0x80U
+ #define CPU_LOCAL_PWR_CFG		0xFU
+ 
++/* PMU_ALIVE (0x105c0000) */
++#define PMU_UP_SCHEDULER		0x0120U
++#define PMU_MNGS_L2_OPTION		0x2608U
++#define PMU_APOLLO_L2_OPTION		0x2628U
++#define PMU_MNGS_CPU0_OPTION		0x2008U
++#define PMU_MNGS_CPU_STRIDE		0x80U
++#define PMU_MNGS_CPU_OPTION_COUNT	4
++#define L2_OPTION_CLEAR			(BIT(17) | BIT(4))
++#define L2_OPTION_SET			BIT(16)
++#define CPU_OPTION_USE_MEMPWR_FEEDBACK	BIT(3)
++
++/* CMU_MNGS (0x11800000) and CMU_APOLLO (0x11900000) */
++#define CMU_MNGS_BASE_PA		0x11800000U
++#define CMU_APOLLO_BASE_PA		0x11900000U
++#define PWR_CTRL3_OFFSET		0x1028U
++#define PWR_CTRL4_REL			0x4U
++#define PWR_CTRL3_CLUSTER_BITS		(BIT(0) | BIT(1))
++#define PWR_CTRL3_MNGS_CLEAR		GENMASK(18, 16)
++#define PWR_CTRL4_MNGS_SMPL_MASK	GENMASK(9, 4)
++#define PWR_CTRL4_MNGS_SMPL_VAL		(7U << 4)
++#define PWR_CTRL4_MNGS_MODE_MASK	GENMASK(1, 0)
++#define PWR_CTRL4_MNGS_MODE_VAL		3U
++
++static bool exynos8890_pmu_init = true;
++module_param(exynos8890_pmu_init, bool, 0644);
++MODULE_PARM_DESC(exynos8890_pmu_init, "Apply Exynos 8890 PMU idle/power init");
++
+ static void __iomem *pmu_base;
+ static struct cpumask apollo_cpumask;
+ static struct cpumask mngs_cpumask;
+ 
++static void __init exynos8890_pmu_power_init(void)
++{
++	void __iomem *mngs_cmu = NULL, *apollo_cmu = NULL, *reg;
++	u32 val;
++	int i;
++
++	if (!exynos8890_pmu_init)
++		return;
++
++	val = readl(pmu_base + PMU_UP_SCHEDULER);
++	writel((val & ~GENMASK(1, 0)) | 0x3, pmu_base + PMU_UP_SCHEDULER);
++
++	for (i = 0; i < PMU_MNGS_CPU_OPTION_COUNT; i++) {
++		reg = pmu_base + PMU_MNGS_CPU0_OPTION + i * PMU_MNGS_CPU_STRIDE;
++		val = readl(reg);
++		writel(val | CPU_OPTION_USE_MEMPWR_FEEDBACK, reg);
++	}
++
++	reg = pmu_base + PMU_MNGS_L2_OPTION;
++	val = readl(reg);
++	writel((val & ~L2_OPTION_CLEAR) | L2_OPTION_SET, reg);
++	reg = pmu_base + PMU_APOLLO_L2_OPTION;
++	val = readl(reg);
++	writel((val & ~L2_OPTION_CLEAR) | L2_OPTION_SET, reg);
++
++	mngs_cmu = ioremap(CMU_MNGS_BASE_PA + PWR_CTRL3_OFFSET,
++			   PWR_CTRL4_REL + sizeof(u32));
++	apollo_cmu = ioremap(CMU_APOLLO_BASE_PA + PWR_CTRL3_OFFSET, sizeof(u32));
++	if (!mngs_cmu || !apollo_cmu) {
++		pr_warn("failed to map PWR_CTRL3/4 registers\n");
++		goto out;
++	}
++
++	val = readl(mngs_cmu);
++	writel((val & ~(PWR_CTRL3_MNGS_CLEAR | PWR_CTRL3_CLUSTER_BITS)) |
++	       PWR_CTRL3_CLUSTER_BITS, mngs_cmu);
++	val = readl(mngs_cmu + PWR_CTRL4_REL);
++	writel((val & ~(PWR_CTRL4_MNGS_SMPL_MASK | PWR_CTRL4_MNGS_MODE_MASK)) |
++	       PWR_CTRL4_MNGS_SMPL_VAL | PWR_CTRL4_MNGS_MODE_VAL,
++	       mngs_cmu + PWR_CTRL4_REL);
++
++	val = readl(apollo_cmu);
++	writel(val | PWR_CTRL3_CLUSTER_BITS, apollo_cmu);
++
++	pr_info("PMU idle/power init applied\n");
++out:
++	if (apollo_cmu)
++		iounmap(apollo_cmu);
++	if (mngs_cmu)
++		iounmap(mngs_cmu);
++}
++
+ static __cpuidle int exynos8890_c2_suspend(u32 state)
+ {
+ 	unsigned int mpidr = cpu_logical_map(smp_processor_id());
+@@ -175,6 +254,8 @@ static int __init exynos8890_cpuidle_init(void)
+ 		return -ENOMEM;
+ 	}
+ 
++	exynos8890_pmu_power_init();
++
+ 	for_each_possible_cpu(cpu) {
+ 		unsigned int aff1 = MPIDR_AFFINITY_LEVEL(cpu_logical_map(cpu), 1);
+ 
+-- 
+2.53.0
+

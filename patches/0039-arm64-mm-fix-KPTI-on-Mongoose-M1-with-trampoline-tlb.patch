@@ -1,0 +1,107 @@
+From 43dad710dc790937f9f8ebabefb79e6271d159de Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Tue, 29 Dec 2026 21:14:02 +0200
+Subject: [PATCH] arm64: mm: fix KPTI on Mongoose M1 with trampoline tlbi
+ vmalle1
+
+On Exynos 8890 Mongoose M1 cores with KPTI enabled, the dummy
+'tlbi vae1, xzr' workaround around TTBR1_EL1 writes in tramp_map_kernel()
+and tramp_unmap_kernel() is insufficient under mainline 7.3's nG kernel
+mappings and per-transition ASID switching. Repeated stress runs failed
+in 16-98s with NMI-unresponsive M1 hard lockups (CPU4/5/7) and repeated
+__queue_work corruptions where x20 held &el1h_64_sync_handler.
+
+Replace the trampoline 'tlbi vae1, xzr' instructions with 'tlbi vmalle1'
+(same instruction count, fits .org 1b + 128), add the missing trailing
+'isb' in tramp_unmap_kernel() and write_sysreg_with_tlbi(), and wrap
+the KPTI-only TTBR1_EL1 write in __idmap_cpu_set_reserved_ttbr1 with
+'tlbi vaae1, xzr' to match downstream Samsung 3.18 head.S.
+
+Verified on SM-G935F (hero2lte) with Meltdown PTI active: 10 min
+all-core DVFS+TLB+seccomp torture (7.20M TLB ops, 245k seccomp forks,
+88.2C peak) passed with 0 errors.
+---
+ arch/arm64/include/asm/sysreg.h |  3 ++-
+ arch/arm64/kernel/entry.S       | 13 +++++++------
+ arch/arm64/mm/proc.S            |  9 +++++++++
+ 3 files changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm64/include/asm/sysreg.h b/arch/arm64/include/asm/sysreg.h
+index f5798840d..1d8324d0e 100644
+--- a/arch/arm64/include/asm/sysreg.h
++++ b/arch/arm64/include/asm/sysreg.h
+@@ -1178,7 +1178,8 @@
+ 		     "tlbi vae1, xzr\n"				\
+ 		     "msr " __stringify(r) ", %x0\n"		\
+ 		     "tlbi vae1, xzr\n"				\
+-		     "dsb nsh"					\
++		     "dsb nsh\n"				\
++		     "isb"					\
+ 		     : : "rZ" (__val) : "memory");		\
+ } while (0)
+ #endif
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index 24c5b14e4..0d00f3e8a 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -636,13 +636,13 @@ SYM_CODE_END(ret_to_user)
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
+ 	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ 	dsb	nsh
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ #endif
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ 	dsb	nsh
+ #endif
+ #ifdef CONFIG_QCOM_FALKOR_ERRATUM_1003
+@@ -667,15 +667,16 @@ alternative_else_nop_endif
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+ 	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
+ 	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ 	dsb	nsh
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ #endif
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+-	tlbi	vae1, xzr
++	tlbi	vmalle1
+ 	dsb	nsh
+ #endif
++	isb
+ 	/*
+ 	 * We avoid running the post_ttbr_update_workaround here because
+ 	 * it's only needed by Cavium ThunderX, which requires KPTI to be
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index ebb929140..1e78f99dc 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -188,7 +188,16 @@ SYM_FUNC_END(cpu_do_resume)
+ 	adrp	\tmp1, reserved_pg_dir
+ 	phys_to_ttbr \tmp2, \tmp1
+ 	offset_ttbr1 \tmp2, \tmp1
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vaae1, xzr
++	dsb	nsh
++	tlbi	vaae1, xzr
++#endif
+ 	msr	ttbr1_el1, \tmp2
++#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	tlbi	vaae1, xzr
++	dsb	nsh
++#endif
+ 	isb
+ 	tlbi	vmalle1
+ 	dsb	nsh
+-- 
+2.53.0
+

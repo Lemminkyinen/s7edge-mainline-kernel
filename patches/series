@@ -48,3 +48,7 @@
 0036-PCI-exynos8890-return-IRQ_NONE-when-no-ELBI-interrup.patch
 0037-arm64-dts-exynos8890-relax-idle-thermal-polling-dela.patch
 0038-cpuidle-exynos8890-add-opt-in-PSCI-v0.1-per-core-C2-.patch
+0039-arm64-mm-fix-KPTI-on-Mongoose-M1-with-trampoline-tlb.patch
+0040-soc-samsung-exynos8890-decon-vclk-stop-idle-switch_w.patch
+0041-clk-samsung-cpu-throttle-Exynos-8890-polls-skip-redu.patch
+0042-cpuidle-exynos8890-apply-downstream-PMU-idle-power-i.patch

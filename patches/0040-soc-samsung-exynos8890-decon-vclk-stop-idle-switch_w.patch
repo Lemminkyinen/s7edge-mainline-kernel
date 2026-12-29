@@ -1,0 +1,190 @@
+From aab25f53e3a1a90220fa17b013fa632f002a3a77 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Tue, 29 Dec 2026 21:14:02 +0200
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: stop idle switch_work
+ and check DSIM returns
+
+Stop rescheduling the 5s VCLK switch_work timer when the panel is off,
+re-arming it from decon_panel_on_locked() if VCLK has not switched yet.
+Also check and warn on DSIM command return values in decon_set_aor(),
+decon_panel_off_locked(), decon_panel_on_locked(), and
+panel_sleep_cycle(), and propagate decon_set_aor() errors from
+decon_backlight_update_status().
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 91 ++++++++++++++++-----
+ 1 file changed, 69 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index c3d45fc85..d164b0118 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -193,6 +193,15 @@ static int dsim_write_long(struct decon_vclk *dv, const u8 *buf, size_t len)
+ 				   DSIM_INTSRC_SFR_PL_FIFO_EMPTY), 100, 20000);
+ }
+ 
++#define DSIM_CHECK(dv, call, what)					\
++	({								\
++		int __ret = (call);					\
++		if (__ret)							\
++			dev_warn((dv)->dev, "%s: %s failed: %d\n",	\
++				 __func__, (what), __ret);		\
++		__ret;								\
++	})
++
+ static int decon_wait_transfer_end(struct decon_vclk *dv);
+ 
+ static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
+@@ -205,6 +214,7 @@ static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
+ 	static const u8 gamma_update_l[] = { 0x15, 0xf7, 0x00 };
+ 	unsigned int aor;
+ 	u8 aor_cmd[3];
++	int ret = 0, err;
+ 
+ 	if (brightness > S6E3HF4_MAX_BRIGHTNESS)
+ 		brightness = S6E3HF4_MAX_BRIGHTNESS;
+@@ -213,25 +223,53 @@ static int decon_set_aor(struct decon_vclk *dv, unsigned int brightness)
+ 	aor_cmd[1] = (aor >> 4) & 0xf0;
+ 	aor_cmd[2] = aor & 0xff;
+ 
+-	if (dv->panel_on)
+-		decon_wait_transfer_end(dv);
+-
+-	dsim_write_long(dv, f0_on, sizeof(f0_on));
+-	dsim_write_long(dv, fc_on, sizeof(fc_on));
+-	dsim_write_long(dv, aor_cmd, sizeof(aor_cmd));
+-	dsim_dcs(dv, gamma_update[0], gamma_update[1], gamma_update[2]);
+-	dsim_dcs(dv, gamma_update_l[0], gamma_update_l[1], gamma_update_l[2]);
+-	dsim_write_long(dv, fc_off, sizeof(fc_off));
+-	return dsim_write_long(dv, f0_off, sizeof(f0_off));
++	if (dv->panel_on) {
++		ret = decon_wait_transfer_end(dv);
++		if (ret) {
++			dev_warn(dv->dev, "AOR: transfer end wait failed: %d\n", ret);
++			return ret;
++		}
++	}
++
++	err = DSIM_CHECK(dv, dsim_write_long(dv, f0_on, sizeof(f0_on)), "AOR F0 unlock");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv, dsim_write_long(dv, fc_on, sizeof(fc_on)), "AOR FC unlock");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv, dsim_write_long(dv, aor_cmd, sizeof(aor_cmd)), "AOR write");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv,
++			 dsim_dcs(dv, gamma_update[0], gamma_update[1], gamma_update[2]),
++			 "AOR gamma update");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv,
++			 dsim_dcs(dv, gamma_update_l[0], gamma_update_l[1], gamma_update_l[2]),
++			 "AOR gamma update low");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv, dsim_write_long(dv, fc_off, sizeof(fc_off)), "AOR FC lock");
++	if (!ret)
++		ret = err;
++	err = DSIM_CHECK(dv, dsim_write_long(dv, f0_off, sizeof(f0_off)), "AOR F0 lock");
++	if (!ret)
++		ret = err;
++	return ret;
+ }
+ 
+ static void decon_panel_off_locked(struct decon_vclk *dv)
+ {
++	int ret;
++
+ 	if (!dv->panel_on)
+ 		return;
+ 
+ 	decon_wait_transfer_end(dv);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0); /* display off */
++	ret = dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0); /* display off */
++	if (ret)
++		dev_warn(dv->dev, "display off failed: %d\n", ret);
+ 	usleep_range(20000, 21000);
+ 	dv->panel_on = false;
+ 	cancel_delayed_work(&dv->watch);
+@@ -239,30 +277,39 @@ static void decon_panel_off_locked(struct decon_vclk *dv)
+ 
+ static void decon_panel_on_locked(struct decon_vclk *dv)
+ {
++	int ret;
++
+ 	if (dv->panel_on)
+ 		return;
+ 
+ 	decon_wait_transfer_end(dv);
+-	if (dv->bl && dv->aor_dirty)
+-		decon_set_aor(dv, dv->bl->props.brightness);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0); /* display on */
++	if (dv->bl && dv->aor_dirty) {
++		ret = decon_set_aor(dv, dv->bl->props.brightness);
++		if (ret)
++			dev_warn(dv->dev, "setting AOR on panel on failed: %d\n", ret);
++	}
++	ret = dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0); /* display on */
++	if (ret)
++		dev_warn(dv->dev, "display on failed: %d\n", ret);
+ 	dv->panel_on = true;
+ 	dv->failed = 0;
+ 	dv->frame = readl(dv->regs + DECON_FRAME_ID);
+ 	if (dv->vclk_switched)
+ 		schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
++	else
++		schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(5000));
+ }
+ 
+ static void panel_sleep_cycle(struct decon_vclk *dv)
+ {
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0);	/* display off */
++	DSIM_CHECK(dv, dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0), "display off");
+ 	usleep_range(20000, 21000);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0);	/* sleep in */
++	DSIM_CHECK(dv, dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0), "sleep in");
+ 	msleep(120);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0);	/* sleep out */
++	DSIM_CHECK(dv, dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0), "sleep out");
+ 	msleep(120);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0);	/* TE on */
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
++	DSIM_CHECK(dv, dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0), "TE on");
++	DSIM_CHECK(dv, dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0), "display on");
+ }
+ 
+ static void decon_vclk_watch(struct work_struct *work)
+@@ -326,7 +373,6 @@ static void decon_vclk_switch(struct work_struct *work)
+ 	mutex_lock(&decon_panel_lock);
+ 	if (!dv->panel_on) {
+ 		mutex_unlock(&decon_panel_lock);
+-		schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(5000));
+ 		return;
+ 	}
+ 	frame = readl(dv->regs + DECON_FRAME_ID);
+@@ -383,6 +429,7 @@ EXPORT_SYMBOL_GPL(exynos8890_decon_panel_power);
+ static int decon_backlight_update_status(struct backlight_device *bl)
+ {
+ 	struct decon_vclk *dv = bl_get_data(bl);
++	int ret = 0;
+ 
+ 	mutex_lock(&decon_panel_lock);
+ 	if (backlight_is_blank(bl)) {
+@@ -391,11 +438,11 @@ static int decon_backlight_update_status(struct backlight_device *bl)
+ 		decon_panel_on_locked(dv);
+ 		if (dv->panel_on) {
+ 			dv->aor_dirty = true;
+-			decon_set_aor(dv, bl->props.brightness);
++			ret = decon_set_aor(dv, bl->props.brightness);
+ 		}
+ 	}
+ 	mutex_unlock(&decon_panel_lock);
+-	return 0;
++	return ret;
+ }
+ 
+ static const struct backlight_ops decon_backlight_ops = {
+-- 
+2.53.0
+
