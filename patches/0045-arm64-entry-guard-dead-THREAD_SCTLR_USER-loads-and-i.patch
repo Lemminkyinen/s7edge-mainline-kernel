@@ -1,0 +1,57 @@
+From 550b5eef7f48b2ca0cee0aea139586fa8e0c57b7 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Wed, 30 Dec 2026 21:40:08 +0200
+Subject: [PATCH 45/47] arm64: entry: guard dead THREAD_SCTLR_USER loads and
+ inline el0_svc_common
+
+Skip loading tsk->thread.sctlr_user into x0 when both CONFIG_ARM64_MTE and
+CONFIG_ARM64_PTR_AUTH are disabled (the load is unused on ARMv8.0 Exynos
+8890 configs), and mark el0_svc_common() static __always_inline.
+---
+ arch/arm64/kernel/entry.S   | 4 ++++
+ arch/arm64/kernel/syscall.c | 5 +++--
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index 8ab0282f8..1089db66e 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -243,7 +243,9 @@ alternative_cb_end
+ 	disable_step_tsk x19, x20
+ 
+ 	/* Check for asynchronous tag check faults in user space */
++#if IS_ENABLED(CONFIG_ARM64_MTE) || IS_ENABLED(CONFIG_ARM64_PTR_AUTH)
+ 	ldr	x0, [tsk, THREAD_SCTLR_USER]
++#endif
+ 	check_mte_async_tcf x22, x23, x0
+ 
+ #ifdef CONFIG_ARM64_PTR_AUTH
+@@ -392,7 +394,9 @@ alternative_else_nop_endif
+ #endif
+ 3:
+ 	/* Ignore asynchronous tag check faults in the uaccess routines */
++#if IS_ENABLED(CONFIG_ARM64_MTE) || IS_ENABLED(CONFIG_ARM64_PTR_AUTH)
+ 	ldr	x0, [tsk, THREAD_SCTLR_USER]
++#endif
+ 	clear_mte_async_tcf x0
+ 
+ #ifdef CONFIG_ARM64_PTR_AUTH
+diff --git a/arch/arm64/kernel/syscall.c b/arch/arm64/kernel/syscall.c
+index 358ddfbf1..cb218eef6 100644
+--- a/arch/arm64/kernel/syscall.c
++++ b/arch/arm64/kernel/syscall.c
+@@ -59,8 +59,9 @@ static inline bool has_syscall_work(unsigned long flags)
+ 	return unlikely(flags & _TIF_SYSCALL_WORK);
+ }
+ 
+-static void el0_svc_common(struct pt_regs *regs, int scno, int sc_nr,
+-			   const syscall_fn_t syscall_table[])
++static __always_inline void el0_svc_common(struct pt_regs *regs, int scno,
++					   int sc_nr,
++					   const syscall_fn_t syscall_table[])
+ {
+ 	unsigned long flags = read_thread_flags();
+ 
+-- 
+2.53.0
+

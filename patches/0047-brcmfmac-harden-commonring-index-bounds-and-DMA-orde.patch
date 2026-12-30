@@ -1,0 +1,120 @@
+From 875215903a9e62075b3d7378bf322fb0ac56838d Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Wed, 30 Dec 2026 21:40:08 +0200
+Subject: [PATCH 47/47] brcmfmac: harden commonring index bounds and DMA
+ ordering
+
+On Exynos 8890 PCIe BCM4359, a 26 MB Wi-Fi scp on build 8a crashed in
+brcmf_msgbuf_process_rx() with 'Invalid packet id 1290..1299' and a guard
+page fault (count=0xfc00 on TX_COMPLETE ring).
+
+Add dma_rmb() and READ_ONCE()/WRITE_ONCE() around ring index updates,
+reject out-of-range r_ptr/w_ptr >= depth with a ratelimited error, wrap
+r_ptr with '>=' instead of '==', emit dma_wmb() before ringing the H2D
+mailbox doorbell, and release pktid->allocated with atomic_set_release().
+Verified with 2x 26 MB Wi-Fi scp transfers (matching SHA-256, 0 errors).
+---
+ .../broadcom/brcm80211/brcmfmac/commonring.c  | 27 ++++++++++++++-----
+ .../broadcom/brcm80211/brcmfmac/msgbuf.c      |  2 +-
+ .../broadcom/brcm80211/brcmfmac/pcie.c        |  6 +++--
+ 3 files changed, 26 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
+index e44236cb2..d665d5b7b 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
+@@ -207,18 +207,33 @@ void brcmf_commonring_write_cancel(struct brcmf_commonring *commonring,
+ void *brcmf_commonring_get_read_ptr(struct brcmf_commonring *commonring,
+ 				    u16 *n_items)
+ {
++	u16 r_ptr, w_ptr;
++
+ 	if (commonring->cr_update_wptr)
+ 		commonring->cr_update_wptr(commonring->cr_ctx);
+ 
+-	*n_items = (commonring->w_ptr >= commonring->r_ptr) ?
+-				(commonring->w_ptr - commonring->r_ptr) :
+-				(commonring->depth - commonring->r_ptr);
++	/*
++	 * Order device-written index load before ring-entry loads, and reject
++	 * out-of-range indices so a corrupt w_ptr cannot walk past the ring.
++	 */
++	dma_rmb();
++	r_ptr = READ_ONCE(commonring->r_ptr);
++	w_ptr = READ_ONCE(commonring->w_ptr);
++	if (unlikely(r_ptr >= commonring->depth ||
++		     w_ptr >= commonring->depth)) {
++		pr_err_ratelimited("brcmfmac: invalid ring index r=%u w=%u depth=%u\n",
++				   r_ptr, w_ptr, commonring->depth);
++		*n_items = 0;
++		return NULL;
++	}
++
++	*n_items = (w_ptr >= r_ptr) ? (w_ptr - r_ptr) :
++				      (commonring->depth - r_ptr);
+ 
+ 	if (*n_items == 0)
+ 		return NULL;
+ 
+-	return commonring->buf_addr +
+-	       (commonring->r_ptr * commonring->item_len);
++	return commonring->buf_addr + (r_ptr * commonring->item_len);
+ }
+ 
+ 
+@@ -226,7 +241,7 @@ int brcmf_commonring_read_complete(struct brcmf_commonring *commonring,
+ 				   u16 n_items)
+ {
+ 	commonring->r_ptr += n_items;
+-	if (commonring->r_ptr == commonring->depth)
++	if (commonring->r_ptr >= commonring->depth)
+ 		commonring->r_ptr = 0;
+ 
+ 	if (commonring->cr_write_rptr)
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+index 069ba7016..c436cbf51 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+@@ -382,7 +382,7 @@ brcmf_msgbuf_get_pktid(struct device *dev, struct brcmf_msgbuf_pktids *pktids,
+ 				 pktid->skb->len - pktid->data_offset,
+ 				 pktids->direction);
+ 		skb = pktid->skb;
+-		pktid->allocated.counter = 0;
++		atomic_set_release(&pktid->allocated, 0);
+ 		return skb;
+ 	} else {
+ 		brcmf_err("Invalid packet id %d (not in use)\n", idx);
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 55f4d7b97..e239f1409 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -527,7 +527,7 @@ brcmf_pcie_read_idx(struct brcmf_pciedev_info *devinfo, u32 mem_offset)
+ {
+ 	u16 *address = devinfo->idxbuf + mem_offset;
+ 
+-	return (*(address));
++	return READ_ONCE(*address);
+ }
+ 
+ 
+@@ -537,7 +537,7 @@ brcmf_pcie_write_idx(struct brcmf_pciedev_info *devinfo, u32 mem_offset,
+ {
+ 	u16 *address = devinfo->idxbuf + mem_offset;
+ 
+-	*(address) = value;
++	WRITE_ONCE(*address, value);
+ }
+ 
+ 
+@@ -1062,6 +1062,8 @@ static int brcmf_pcie_ring_mb_ring_bell(void *ctx)
+ 		return -EIO;
+ 
+ 	brcmf_dbg(PCIE, "RING !\n");
++	/* Order descriptor/index writes before ringing the device mailbox. */
++	dma_wmb();
+ 	/* Any arbitrary value will do, lets use 1 */
+ 	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->h2d_mailbox_0, 1);
+ 
+-- 
+2.53.0
+

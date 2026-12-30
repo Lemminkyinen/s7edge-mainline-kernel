@@ -1,0 +1,77 @@
+From 11a9c501a615afd6d08770c4ee36bee04442d9bd Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Wed, 30 Dec 2026 21:40:08 +0200
+Subject: [PATCH 43/47] arm64: kpti: skip trampoline transition on Cortex-A53
+
+Cortex-A53 (ARM part 0xd03, r0p4 on Exynos 8890) is unaffected by Meltdown
+and listed in kpti_safe_list. Leave this_cpu_vector == vectors in
+cpu_enable_kpti() and skip the trampoline exit sequence in kernel_exit 0
+when MIDR_EL1.PartNum == ARM_CPU_PART_CORTEX_A53 (x30-only check, since
+x29 is live).
+
+Measured on hero2lte A53/cpu0 @ 1586 MHz (with 0044-0045 + nura-tlbi.fragment):
+W1 getpid drops from 2041.27 ns (#7) to 248.85 ns (-87.8%, 8.20x faster)
+while keeping Mitigation: PTI active globally for Mongoose M1.
+---
+ arch/arm64/kernel/cpufeature.c | 14 +++++++++-----
+ arch/arm64/kernel/entry.S      | 11 +++++++++++
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/kernel/cpufeature.c b/arch/arm64/kernel/cpufeature.c
+index 34c5c03c0..e587b9662 100644
+--- a/arch/arm64/kernel/cpufeature.c
++++ b/arch/arm64/kernel/cpufeature.c
+@@ -1828,12 +1828,16 @@ static bool has_pmuv3(const struct arm64_cpu_capabilities *entry, int scope)
+ 
+ static void cpu_enable_kpti(struct arm64_cpu_capabilities const *cap)
+ {
+-	if (__this_cpu_read(this_cpu_vector) == vectors) {
+-		const char *v = arm64_get_bp_hardening_vector(EL1_VECTOR_KPTI);
+-
+-		__this_cpu_write(this_cpu_vector, v);
+-	}
++	/*
++	 * Cortex-A53 is unaffected by Meltdown: leave this_cpu_vector == vectors
++	 * and let kernel_exit 0 skip the trampoline completely on this CPU.
++	 */
++	if ((read_cpuid_id() & MIDR_CPU_MODEL_MASK) == MIDR_CORTEX_A53)
++		return;
+ 
++	if (__this_cpu_read(this_cpu_vector) == vectors)
++		__this_cpu_write(this_cpu_vector,
++				 arm64_get_bp_hardening_vector(EL1_VECTOR_KPTI));
+ }
+ 
+ static int __init parse_kpti(char *str)
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index 0d00f3e8a..fa4246497 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -17,6 +17,7 @@
+ #include <asm/asm_pointer_auth.h>
+ #include <asm/bug.h>
+ #include <asm/cpufeature.h>
++#include <asm/cputype.h>
+ #include <asm/errno.h>
+ #include <asm/esr.h>
+ #include <asm/irq.h>
+@@ -441,6 +442,16 @@ alternative_else_nop_endif
+ #ifdef CONFIG_UNMAP_KERNEL_AT_EL0
+ 	alternative_insn "b .L_skip_tramp_exit_\@", nop, ARM64_UNMAP_KERNEL_AT_EL0
+ 
++	/*
++	 * Cortex-A53 (part 0xd03) is unaffected by Meltdown; cpu_enable_kpti()
++	 * keeps this_cpu_vector == vectors, so skip the trampoline transition
++	 * on A53 (all other CPUs take it). Use x30 only (x29 is live).
++	 */
++	mrs	x30, midr_el1
++	ubfx	x30, x30, #4, #12
++	cmp	x30, #ARM_CPU_PART_CORTEX_A53
++	b.eq	.L_skip_tramp_exit_\@
++
+ 	msr	far_el1, x29
+ 
+ 	ldr_this_cpu	x30, this_cpu_vector, x29
+-- 
+2.53.0
+

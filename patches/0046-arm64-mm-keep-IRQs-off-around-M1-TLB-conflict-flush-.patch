@@ -1,0 +1,117 @@
+From 2bca03727dddd185195f617d3728072a8898f806 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Wed, 30 Dec 2026 21:40:08 +0200
+Subject: [PATCH 46/47] arm64: mm: keep IRQs off around M1 TLB conflict flush
+ and add proc counter
+
+Move local_irq_restore() after 'tlbi vmalle1; dsb nsh; isb' in
+do_tlb_conflict() so PREEMPT_DYNAMIC cannot migrate the task before the
+local recovery invalidation completes. Also fix the stale comment claiming
+instruction aborts cannot raise FSC 0x30 (observed as ESR 0x86000030 on
+8i), and export lockless per-CPU counts plus last_far/esr/pc/mm at
+/proc/m1_tlb_conflicts (guarded by CONFIG_PROC_FS).
+---
+ arch/arm64/mm/fault.c | 49 ++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 44 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+index 46df281bc..4c8680e13 100644
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -22,6 +22,8 @@
+ #include <linux/kprobes.h>
+ #include <linux/panic.h>
+ #include <linux/percpu.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
+ #include <linux/uaccess.h>
+ #include <linux/page-flags.h>
+ #include <linux/sched/signal.h>
+@@ -882,10 +884,9 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
+  * returns without dying or notifying, so the aborting instruction is
+  * re-executed from the saved PC and the conflict is gone.
+  *
+- * This fault_info hook covers both EL1 (kernel) and EL0 (user) data
+- * aborts, since both paths call do_mem_abort(). Instruction aborts
+- * cannot raise DFSC 0x30 and need no handling (downstream only patched
+- * the data abort path as well).
++ * This fault_info hook covers both EL1 (kernel) and EL0 (user) data and
++ * instruction aborts with FSC 0x30, since all paths call do_mem_abort()
++ * (M1 has been observed raising IABT_CUR with IFSC 0x30, ESR 0x86000030).
+  *
+  * Risk (same as downstream): if the conflict is not cleared by the
+  * invalidation, the instruction re-aborts in a loop. This is accepted
+@@ -897,7 +898,9 @@ struct m1_tlb_conflict_state {
+ 	unsigned long mm;
+ 	unsigned long far;
+ 	unsigned long pc;
++	unsigned long esr;
+ 	unsigned long last_jiffies;
++	unsigned long total;
+ 	unsigned int count;
+ };
+ 
+@@ -915,6 +918,8 @@ static int do_tlb_conflict(unsigned long far, unsigned long esr,
+ 
+ 	local_irq_save(flags);
+ 	st = raw_cpu_ptr(&m1_tlb_conflict_state);
++	st->total++;
++	st->esr = esr;
+ 	if (st->mm == mm_key && st->far == far && st->pc == regs->pc &&
+ 	    !time_after(jiffies, st->last_jiffies + HZ)) {
+ 		count = ++st->count;
+@@ -939,16 +944,50 @@ static int do_tlb_conflict(unsigned long far, unsigned long esr,
+ 		panic("M1 TLB conflict abort stuck on CPU%d: far=%#lx esr=%#lx pc=%#llx retries=%u\n",
+ 		      raw_smp_processor_id(), far, esr, regs->pc, count);
+ 	}
+-	local_irq_restore(flags);
+ 
++	/* Keep IRQs/preemption disabled until local TLBI completes. */
+ 	asm volatile("tlbi vmalle1\n"
+ 		     "dsb nsh\n"
+ 		     "isb" : : : "memory");
++	local_irq_restore(flags);
+ 
+ 	return 0;
+ }
+ NOKPROBE_SYMBOL(do_tlb_conflict);
+ 
++#ifdef CONFIG_PROC_FS
++static int m1_tlb_conflicts_show(struct seq_file *m, void *v)
++{
++	unsigned long total = 0;
++	int cpu;
++
++	for_each_possible_cpu(cpu) {
++		struct m1_tlb_conflict_state *st =
++			per_cpu_ptr(&m1_tlb_conflict_state, cpu);
++		unsigned long c = READ_ONCE(st->total);
++
++		if (c)
++			seq_printf(m, "cpu%d %lu last_far=%#lx last_esr=%#lx last_pc=%#lx mm=%#lx\n",
++				   cpu, c, READ_ONCE(st->far),
++				   READ_ONCE(st->esr), READ_ONCE(st->pc),
++				   READ_ONCE(st->mm));
++		else
++			seq_printf(m, "cpu%d 0\n", cpu);
++		total += c;
++	}
++	seq_printf(m, "total %lu\n", total);
++	return 0;
++}
++
++static int __init m1_tlb_conflicts_init(void)
++{
++	proc_create_single("m1_tlb_conflicts", 0444, NULL,
++			   m1_tlb_conflicts_show);
++	return 0;
++}
++late_initcall(m1_tlb_conflicts_init);
++#endif
++
+ static int do_sea(unsigned long far, unsigned long esr, struct pt_regs *regs)
+ {
+ 	const struct fault_info *inf;
+-- 
+2.53.0
+

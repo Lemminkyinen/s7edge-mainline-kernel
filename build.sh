@@ -77,7 +77,8 @@ make -C "$LINUX_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" de
     "$ROOT/config/nura-batt.fragment" \
     "$ROOT/config/nura-thermal.fragment" \
     "$ROOT/config/nura-misc.fragment" \
-    "$ROOT/config/nura-slim.fragment"
+    "$ROOT/config/nura-slim.fragment" \
+    "$ROOT/config/nura-tlbi.fragment"
 make -C "$LINUX_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
 
 TARGETS=(Image exynos/exynos8890-hero2lte.dtb)

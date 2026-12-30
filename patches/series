@@ -52,3 +52,8 @@
 0040-soc-samsung-exynos8890-decon-vclk-stop-idle-switch_w.patch
 0041-clk-samsung-cpu-throttle-Exynos-8890-polls-skip-redu.patch
 0042-cpuidle-exynos8890-apply-downstream-PMU-idle-power-i.patch
+0043-arm64-kpti-skip-trampoline-transition-on-Cortex-A53.patch
+0044-arm64-mm-reduce-M1-KPTI-trampoline-TLBI-to-post-MSR-.patch
+0045-arm64-entry-guard-dead-THREAD_SCTLR_USER-loads-and-i.patch
+0046-arm64-mm-keep-IRQs-off-around-M1-TLB-conflict-flush-.patch
+0047-brcmfmac-harden-commonring-index-bounds-and-DMA-orde.patch

@@ -1,0 +1,91 @@
+From 9fe4d9f5b8fd34e38f96bb21bacfd6eb5526027e Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Wed, 30 Dec 2026 21:40:08 +0200
+Subject: [PATCH 44/47] arm64: mm: reduce M1 KPTI trampoline TLBI to post-MSR
+ vmalle1
+
+Replace patch 0039's 6x 'tlbi vmalle1' per syscall (2 pre-MSR + 1 post-MSR
+on both tramp_map_kernel and tramp_unmap_kernel) with a single post-MSR
+'tlbi vmalle1; dsb nsh' on each transition, and bypass the M1 TTBR1 dummy
+TLBI in cpu_do_switch_mm() on Cortex-A53.
+
+Falsification experiments showed that dropping TLBI (8i) or issuing only
+'tlbi aside1, xzr' (8h) fails in bpf_prog_free_deferred after 232-319s
+(8h: valid-PTE L3 translation fault on FIX_TEXT_POKE0; 8i: stale BRK
+poison read as ro_header->size + IFSC 0x30 on irq_enter_rcu). Full
+post-MSR 'tlbi vmalle1; dsb nsh' preserves complete invalidation on M1
+while cutting M1 W1 getpid from 2061.26 ns (#7) to 1211.35 ns (-41.2%).
+---
+ arch/arm64/kernel/entry.S | 22 ++++++++--------------
+ arch/arm64/mm/context.c   | 11 ++++++++---
+ 2 files changed, 16 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/kernel/entry.S b/arch/arm64/kernel/entry.S
+index fa4246497..8ab0282f8 100644
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -644,15 +644,12 @@ SYM_CODE_END(ret_to_user)
+ 	mrs	\tmp, ttbr1_el1
+ 	add	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
+ 	bic	\tmp, \tmp, #USER_ASID_FLAG
+-#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+-	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
+-	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
+-	tlbi	vmalle1
+-	dsb	nsh
+-	tlbi	vmalle1
+-#endif
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	/*
++	 * Mongoose M1 (Exynos 8890) TLB erratum: full local TLB invalidation
++	 * after the TTBR1_EL1 write (A/B comparison against aside1).
++	 */
+ 	tlbi	vmalle1
+ 	dsb	nsh
+ #endif
+@@ -675,15 +672,12 @@ alternative_else_nop_endif
+ 	mrs	\tmp, ttbr1_el1
+ 	sub	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
+ 	orr	\tmp, \tmp, #USER_ASID_FLAG
+-#ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
+-	// Mongoose M1 (Exynos 8890) TLB erratum: invalidate around the
+-	// TTBR1_EL1 write (downstream Samsung 3.18 kernel entry.S)
+-	tlbi	vmalle1
+-	dsb	nsh
+-	tlbi	vmalle1
+-#endif
+ 	msr	ttbr1_el1, \tmp
+ #ifndef CONFIG_REMOVE_M1_TLBI_ERRATUM_FOR_TVM
++	/*
++	 * Full local TLB invalidation before entering EL0 (A/B comparison
++	 * against aside1).
++	 */
+ 	tlbi	vmalle1
+ 	dsb	nsh
+ #endif
+diff --git a/arch/arm64/mm/context.c b/arch/arm64/mm/context.c
+index c5d71a156..511fed188 100644
+--- a/arch/arm64/mm/context.c
++++ b/arch/arm64/mm/context.c
+@@ -365,9 +365,14 @@ void cpu_do_switch_mm(phys_addr_t pgd_phys, struct mm_struct *mm)
+ 	ttbr1 |= FIELD_PREP(TTBRx_EL1_ASID_MASK, asid);
+ 
+ 	cpu_set_reserved_ttbr0_nosync();
+-	/* M1 TLB erratum: the downstream 3.18 kernel wraps this TTBR1_EL1
+-	 * write in cpu_do_switch_mm() with tlbi vae1; dsb nsh; ... */
+-	write_sysreg_with_tlbi(ttbr1, ttbr1_el1);
++	if ((read_cpuid_id() & MIDR_CPU_MODEL_MASK) == MIDR_CORTEX_A53) {
++		/* Cortex-A53 is unaffected by the M1 TLBI erratum. */
++		write_sysreg(ttbr1, ttbr1_el1);
++	} else {
++		/* M1 TLB erratum: the downstream 3.18 kernel wraps this
++		 * TTBR1_EL1 write in cpu_do_switch_mm() with tlbi vae1; dsb nsh; ... */
++		write_sysreg_with_tlbi(ttbr1, ttbr1_el1);
++	}
+ 	write_sysreg(ttbr0, ttbr0_el1);
+ 	isb();
+ 	post_ttbr_update_workaround();
+-- 
+2.53.0
+
