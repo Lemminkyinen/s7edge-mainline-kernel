@@ -1,0 +1,47 @@
+From 12969455fde42a48d4054a800581aa5b8609fb67 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 11:09:40 +0200
+Subject: [PATCH 58/59] brcmfmac: skip device index read before ring depth is
+ configured
+
+Flowring callbacks are registered in brcmf_pcie_init_ringbuffers() (called from brcmf_pcie_setup(), the firmware-load callback; IDs start at BRCMF_H2D_MSGRING_FLOWRING_IDSTART = 2), while commonring->depth stays 0 until brcmf_msgbuf_flowring_create_worker() calls brcmf_commonring_config(). Before configuration, write_available() triggers cr_update_rptr(), where r_ptr >= commonring->depth reduces to r_ptr >= 0 and logs a spurious error. Return -EIO silently when !commonring->depth in both update_rptr and update_wptr, and drop the duplicate "brcmfmac: " prefix since pcie.c includes debug.h (which sets pr_fmt).
+---
+ .../net/wireless/broadcom/brcm80211/brcmfmac/pcie.c   | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 98c92a1c0..d3dabe719 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -1081,9 +1081,13 @@ static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
+ 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+ 		return -EIO;
+ 
++	/* Flowring callbacks are registered before brcmf_commonring_config(). */
++	if (unlikely(!commonring->depth))
++		return -EIO;
++
+ 	r_ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
+ 	if (unlikely(r_ptr >= commonring->depth)) {
+-		pr_err_ratelimited("brcmfmac: ring %d invalid device r_ptr=%u depth=%u\n",
++		pr_err_ratelimited("ring %d invalid device r_ptr=%u depth=%u\n",
+ 				   ring->id, r_ptr, commonring->depth);
+ 		return -EIO;
+ 	}
+@@ -1106,9 +1110,12 @@ static int brcmf_pcie_ring_mb_update_wptr(void *ctx)
+ 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+ 		return -EIO;
+ 
++	if (unlikely(!commonring->depth))
++		return -EIO;
++
+ 	w_ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
+ 	if (unlikely(w_ptr >= commonring->depth)) {
+-		pr_err_ratelimited("brcmfmac: ring %d invalid device w_ptr=%u depth=%u\n",
++		pr_err_ratelimited("ring %d invalid device w_ptr=%u depth=%u\n",
+ 				   ring->id, w_ptr, commonring->depth);
+ 		return -EIO;
+ 	}
+-- 
+2.53.0
+

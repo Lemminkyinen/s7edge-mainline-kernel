@@ -57,3 +57,15 @@
 0045-arm64-entry-guard-dead-THREAD_SCTLR_USER-loads-and-i.patch
 0046-arm64-mm-keep-IRQs-off-around-M1-TLB-conflict-flush-.patch
 0047-brcmfmac-harden-commonring-index-bounds-and-DMA-orde.patch
+0048-mfd-sec-i2c-fix-S2MPS16-volatile-map-use-REGCACHE_FL.patch
+0049-cpufreq-dt-set-10-ms-transition_delay_us-on-Exynos-8.patch
+0050-clk-samsung-clkout-return-ENODEV-when-parent-PMU-doe.patch
+0051-power-supply-max77854-clamp-cached-input-and-fast-ch.patch
+0052-soc-samsung-exynos8890-decon-vclk-keep-boot-VCLK-dec.patch
+0053-input-s6sa552-return-IRQ_NONE-on-initial-read-error-.patch
+0054-brcmfmac-use-dma_mb-on-read_complete-validate-device.patch
+0055-clk-samsung-cpu-retry-Exynos-8890-PLL-mux-switch-and.patch
+0056-arm64-mm-add-lockless-8-entry-per-CPU-ringbuf-to-pro.patch
+0057-arm64-configs-hero2lte-enable-rodata-noalias-psi-0-l.patch
+0058-brcmfmac-skip-device-index-read-before-ring-depth-is.patch
+0059-arm64-configs-hero2lte-lower-CONFIG_CMA_SIZE_MBYTES-.patch

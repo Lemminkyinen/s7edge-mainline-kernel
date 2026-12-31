@@ -1,0 +1,89 @@
+From dd989fb98169e53261033f25dd546cac4bd8c13b Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:53 +0200
+Subject: [PATCH 53/59] input: s6sa552: return IRQ_NONE on initial read error
+ and check cmd writes
+
+---
+ drivers/input/touchscreen/s6sa552.c | 27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/input/touchscreen/s6sa552.c b/drivers/input/touchscreen/s6sa552.c
+index b8bed44b3..b323ba0ae 100644
+--- a/drivers/input/touchscreen/s6sa552.c
++++ b/drivers/input/touchscreen/s6sa552.c
+@@ -103,11 +103,14 @@ static irqreturn_t s6sa552_irq(int irq, void *dev_id)
+ 	struct s6sa552_data *ts = dev_id;
+ 	u8 ev[S6SA552_EVENT_SIZE];
+ 	int i, ret;
++	irqreturn_t handled = IRQ_HANDLED;
+ 
+ 	for (i = 0; i < S6SA552_MAX_EVENTS; i++) {
+ 		ret = s6sa552_read(ts, S6SA552_READ_ONE_EVENT, ev, sizeof(ev));
+ 		if (ret) {
+ 			dev_err_ratelimited(&ts->client->dev, "reading an event: %d\n", ret);
++			if (!i)
++				handled = IRQ_NONE;
+ 			break;
+ 		}
+ 
+@@ -121,7 +124,10 @@ static irqreturn_t s6sa552_irq(int irq, void *dev_id)
+ 			    ev[2] == 0x20) {
+ 				/* the controller's watchdog reset it: scan again */
+ 				dev_warn(&ts->client->dev, "controller reset itself\n");
+-				s6sa552_write_cmd(ts, S6SA552_SENSE_ON);
++				ret = s6sa552_write_cmd(ts, S6SA552_SENSE_ON);
++				if (ret)
++					dev_err(&ts->client->dev,
++						"re-enabling sense: %d\n", ret);
+ 			}
+ 			break;
+ 		default:
+@@ -129,13 +135,17 @@ static irqreturn_t s6sa552_irq(int irq, void *dev_id)
+ 		}
+ 		break;
+ 	}
+-	if (i == S6SA552_MAX_EVENTS)
+-		s6sa552_write_cmd(ts, S6SA552_CLEAR_EVENT_STACK);
++	if (i == S6SA552_MAX_EVENTS) {
++		ret = s6sa552_write_cmd(ts, S6SA552_CLEAR_EVENT_STACK);
++		if (ret)
++			dev_warn_ratelimited(&ts->client->dev,
++					     "clearing the event stack: %d\n", ret);
++	}
+ 
+ 	input_mt_sync_frame(ts->input);
+ 	input_sync(ts->input);
+ 
+-	return IRQ_HANDLED;
++	return handled;
+ }
+ 
+ static int s6sa552_wait_boot(struct s6sa552_data *ts)
+@@ -169,8 +179,11 @@ static int s6sa552_input_open(struct input_dev *dev)
+ static void s6sa552_input_close(struct input_dev *dev)
+ {
+ 	struct s6sa552_data *ts = input_get_drvdata(dev);
++	int ret;
+ 
+-	s6sa552_write_cmd(ts, S6SA552_SENSE_OFF);
++	ret = s6sa552_write_cmd(ts, S6SA552_SENSE_OFF);
++	if (ret)
++		dev_warn(&ts->client->dev, "sense off failed: %d\n", ret);
+ }
+ 
+ static int s6sa552_probe(struct i2c_client *client)
+@@ -237,7 +250,9 @@ static int s6sa552_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return ret;
+ 
+-	s6sa552_write_cmd(ts, S6SA552_CLEAR_EVENT_STACK);
++	ret = s6sa552_write_cmd(ts, S6SA552_CLEAR_EVENT_STACK);
++	if (ret)
++		dev_warn(dev, "clearing the event stack: %d\n", ret);
+ 	ret = devm_request_threaded_irq(dev, client->irq, NULL, s6sa552_irq,
+ 					IRQF_ONESHOT, "s6sa552", ts);
+ 	if (ret)
+-- 
+2.53.0
+

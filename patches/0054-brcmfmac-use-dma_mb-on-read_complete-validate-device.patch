@@ -1,0 +1,100 @@
+From 4a5bfb1bf721eacf231913a5e654e720d66a1d3e Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:54 +0200
+Subject: [PATCH 54/59] brcmfmac: use dma_mb on read_complete, validate device
+ ring indices, acquire pktid
+
+---
+ .../broadcom/brcm80211/brcmfmac/commonring.c   |  6 ++++++
+ .../broadcom/brcm80211/brcmfmac/msgbuf.c       |  6 +++---
+ .../broadcom/brcm80211/brcmfmac/pcie.c         | 18 ++++++++++++++++--
+ 3 files changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
+index d665d5b7b..adc1e3910 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.c
+@@ -244,6 +244,12 @@ int brcmf_commonring_read_complete(struct brcmf_commonring *commonring,
+ 	if (commonring->r_ptr >= commonring->depth)
+ 		commonring->r_ptr = 0;
+ 
++	/*
++	 * Order prior loads of D2H ring entries before publishing the new
++	 * r_ptr to the device (dma_wmb() is store-store only on arm64).
++	 */
++	dma_mb();
++
+ 	if (commonring->cr_write_rptr)
+ 		return commonring->cr_write_rptr(commonring->cr_ctx);
+ 
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+index c436cbf51..2265eec53 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+@@ -342,8 +342,8 @@ brcmf_msgbuf_alloc_pktid(struct device *dev,
+ 		(*idx)++;
+ 		if (*idx == pktids->array_size)
+ 			*idx = 0;
+-		if (array[*idx].allocated.counter == 0)
+-			if (atomic_cmpxchg(&array[*idx].allocated, 0, 1) == 0)
++		if (atomic_read(&array[*idx].allocated) == 0)
++			if (atomic_cmpxchg_acquire(&array[*idx].allocated, 0, 1) == 0)
+ 				break;
+ 		count++;
+ 	} while (count < pktids->array_size);
+@@ -376,7 +376,7 @@ brcmf_msgbuf_get_pktid(struct device *dev, struct brcmf_msgbuf_pktids *pktids,
+ 			  pktids->array_size);
+ 		return NULL;
+ 	}
+-	if (pktids->array[idx].allocated.counter) {
++	if (atomic_read_acquire(&pktids->array[idx].allocated)) {
+ 		pktid = &pktids->array[idx];
+ 		dma_unmap_single(dev, pktid->physaddr,
+ 				 pktid->skb->len - pktid->data_offset,
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index e239f1409..98c92a1c0 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -1076,11 +1076,18 @@ static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
+ 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+ 	struct brcmf_pciedev_info *devinfo = ring->devinfo;
+ 	struct brcmf_commonring *commonring = &ring->commonring;
++	u16 r_ptr;
+ 
+ 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+ 		return -EIO;
+ 
+-	commonring->r_ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
++	r_ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
++	if (unlikely(r_ptr >= commonring->depth)) {
++		pr_err_ratelimited("brcmfmac: ring %d invalid device r_ptr=%u depth=%u\n",
++				   ring->id, r_ptr, commonring->depth);
++		return -EIO;
++	}
++	WRITE_ONCE(commonring->r_ptr, r_ptr);
+ 
+ 	brcmf_dbg(PCIE, "R r_ptr %d (%d), ring %d\n", commonring->r_ptr,
+ 		  commonring->w_ptr, ring->id);
+@@ -1094,11 +1101,18 @@ static int brcmf_pcie_ring_mb_update_wptr(void *ctx)
+ 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+ 	struct brcmf_pciedev_info *devinfo = ring->devinfo;
+ 	struct brcmf_commonring *commonring = &ring->commonring;
++	u16 w_ptr;
+ 
+ 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+ 		return -EIO;
+ 
+-	commonring->w_ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
++	w_ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
++	if (unlikely(w_ptr >= commonring->depth)) {
++		pr_err_ratelimited("brcmfmac: ring %d invalid device w_ptr=%u depth=%u\n",
++				   ring->id, w_ptr, commonring->depth);
++		return -EIO;
++	}
++	WRITE_ONCE(commonring->w_ptr, w_ptr);
+ 
+ 	brcmf_dbg(PCIE, "R w_ptr %d (%d), ring %d\n", commonring->w_ptr,
+ 		  commonring->r_ptr, ring->id);
+-- 
+2.53.0
+

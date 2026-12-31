@@ -1,0 +1,35 @@
+From 10554c690a87c26b4b1c0ab7d98c9a1d9bdb05a0 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:53 +0200
+Subject: [PATCH 51/59] power: supply: max77854: clamp cached input and
+ fast-charge currents
+
+---
+ drivers/power/supply/max77854_charger.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/max77854_charger.c b/drivers/power/supply/max77854_charger.c
+index 49342336e..a82a28833 100644
+--- a/drivers/power/supply/max77854_charger.c
++++ b/drivers/power/supply/max77854_charger.c
+@@ -404,11 +404,15 @@ static int max77854_charger_set_property(struct power_supply *psy,
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+-		chg->input_limit_ma = val->intval / 1000;
++		chg->input_limit_ma = clamp(val->intval / 1000,
++					    MAX77854_INPUT_LIMIT_MIN_MA,
++					    MAX77854_INPUT_LIMIT_MAX_MA);
+ 		ret = max77854_charger_set_input_limit(chg, chg->input_limit_ma);
+ 		break;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+-		chg->fast_charge_ma = val->intval / 1000;
++		chg->fast_charge_ma = clamp(val->intval / 1000,
++					    MAX77854_FAST_CHARGE_MIN_MA,
++					    MAX77854_FAST_CHARGE_MAX_MA);
+ 		ret = max77854_charger_set_fast_charge(chg, chg->fast_charge_ma);
+ 		break;
+ 	default:
+-- 
+2.53.0
+

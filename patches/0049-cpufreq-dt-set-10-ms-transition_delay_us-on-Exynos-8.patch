@@ -1,0 +1,27 @@
+From d769f45ae610bc76665cb3ad680fe43358363b21 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:52 +0200
+Subject: [PATCH 49/59] cpufreq: dt: set 10 ms transition_delay_us on Exynos
+ 8890
+
+---
+ drivers/cpufreq/cpufreq-dt.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/cpufreq/cpufreq-dt.c b/drivers/cpufreq/cpufreq-dt.c
+index 7d5079fd1..51371972d 100644
+--- a/drivers/cpufreq/cpufreq-dt.c
++++ b/drivers/cpufreq/cpufreq-dt.c
+@@ -106,6 +106,9 @@ static int cpufreq_init(struct cpufreq_policy *policy)
+ 	if (!transition_latency)
+ 		transition_latency = CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS;
+ 
++	if (of_machine_is_compatible("samsung,exynos8890"))
++		policy->transition_delay_us = 10000;
++
+ 	cpumask_copy(policy->cpus, priv->cpus);
+ 	policy->driver_data = priv;
+ 	policy->clk = cpu_clk;
+-- 
+2.53.0
+

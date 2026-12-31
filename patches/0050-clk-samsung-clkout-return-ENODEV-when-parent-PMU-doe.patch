@@ -1,0 +1,28 @@
+From 4b8720039d61b2596c4ab4b668561583ae003484 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:53 +0200
+Subject: [PATCH 50/59] clk: samsung: clkout: return -ENODEV when parent PMU
+ does not match
+
+---
+ drivers/clk/samsung/clk-exynos-clkout.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-exynos-clkout.c b/drivers/clk/samsung/clk-exynos-clkout.c
+index 5f64d93b2..64c8cc44f 100644
+--- a/drivers/clk/samsung/clk-exynos-clkout.c
++++ b/drivers/clk/samsung/clk-exynos-clkout.c
+@@ -99,8 +99,8 @@ static int exynos_clkout_match_parent_dev(struct device *dev, u32 *mux_mask)
+ 	 */
+ 	match = of_match_device(exynos_clkout_ids, dev->parent);
+ 	if (!match) {
+-		dev_err(dev, "cannot match parent device\n");
+-		return -EINVAL;
++		dev_dbg(dev, "cannot match parent device\n");
++		return -ENODEV;
+ 	}
+ 	variant = match->data;
+ 
+-- 
+2.53.0
+

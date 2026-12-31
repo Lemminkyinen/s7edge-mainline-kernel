@@ -22,15 +22,15 @@ Hardware-verified on an SM-G935F (`hero2lte`) running `7.3.0-nura-hero2lte-m1`:
 
 | Subsystem | Status | Notes |
 |---|---|---|
-| CPU (8 cores + DVFS) | Working | All 4× Mongoose M1 big (728–1872 MHz) + 4× Cortex-A53 (442–1586 MHz) with `schedutil`, M1 TLB/TTBR1 errata workarounds, and passive thermal cooling |
+| CPU (8 cores + DVFS) | Working | All 4× Mongoose M1 big (728–1872 MHz) + 4× Cortex-A53 (442–1586 MHz) with `schedutil` (`rate_limit_us=10000` default), M1 TLB/TTBR1 errata + KPTI optimizations (`vmalle1` safe baseline, `rodata=noalias`, `psi=0`, `CMA=64 MiB`), `REGCACHE_FLAT_S` PMIC buck caching (`~6.6–7.3×` fewer I2C IRQs), and passive thermal cooling |
 | GPU (Mali-T880 + DVFS) | Working | Mainline `panfrost` (`renderD128`), `simple_ondemand` devfreq 260–650 MHz @ 700–800 mV + passive thermal cooling |
 | Thermal sensors | Working | Exynos 8890 TMU (4 SoC zones: `cpu-big`, `cpu-little`, `gpu`, `isp`) + ADC battery & charger thermistors (`hwmon1`–`hwmon7`) |
-| Display, sleep & backlight | Working | `simpledrm` 60 Hz framebuffer with hardware MIPI DSI `DISPLAY_OFF`/`DISPLAY_ON` on blank/wake (Power/Volume keys wake immediately) and `/sys/class/backlight/panel` S6E3HF4 AOR dimming |
+| Display, sleep & backlight | Working | `simpledrm` 60 Hz framebuffer with hardware MIPI DSI `DISPLAY_OFF`/`DISPLAY_ON` on blank/wake (Power/Volume keys wake immediately), `/sys/class/backlight/panel` S6E3HF4 AOR dimming, and boot VCLK preservation when already at 60 Hz |
 | RTC & wakealarm | Working | `s2mps16-rtc` with fixed PMIC IRQ base & `gpa3-6` GPIO; `hwclock --hctosys` and `wakealarm` IRQs work natively |
-| Wi-Fi (BCM4359) | Working | Exynos 8890 PCIe0 driver + `brcmfmac`, 2.4/5 GHz (firmware packed into initramfs) |
+| Wi-Fi (BCM4359) | Working | Exynos 8890 PCIe0 driver + hardened `brcmfmac` (DMA barriers, bounds checks, unconfigured flowring guard), 2.4/5 GHz (firmware packed into initramfs) |
 | Bluetooth (BCM4359C0) | Working | Exynos 8890 UART1 + `hci_bcm` serdev, `hci0` with `BCM4359C0.hcd` loaded |
-| Battery & charger | Working | MAX77854 MFD/charger driver (writable current limits), mainline `max17042` fuel gauge, Exynos 8890 ADC |
-| Storage, USB, input | Working | UFS, microSD, buttons, touchscreen (`s6sa552`), USB gadget networking via MAX77854 MUIC switch |
+| Battery & charger | Working | MAX77854 MFD/charger driver (writable clamped current limits), mainline `max17042` fuel gauge, Exynos 8890 ADC |
+| Storage, USB, input | Working | UFS, microSD, buttons, touchscreen (`s6sa552`, checked cmd writes), USB gadget networking via MAX77854 MUIC switch |
 | Swap | Working | `zram` with `zstd` compression |
 | Audio / modem / camera | Not yet | Speakers/mic, cellular modem, and cameras not implemented yet |
 
@@ -100,10 +100,11 @@ verifies the SHA-256 readback before telling you to reboot.
 
 ### 5. Optional Nura / OpenRC runtime cleanup
 
-With the current patch series (`0017`–`0029`), hardware AMOLED display blank/wake,
-`/sys/class/backlight/panel`, and `s2mps16-rtc` IRQs (`hwclock --hctosys`) all
-work natively in the kernel — no userspace workarounds are needed for new
-builds.
+With the current patch series (`0017`–`0059`), hardware AMOLED display blank/wake,
+`/sys/class/backlight/panel`, `s2mps16-rtc` IRQs (`hwclock --hctosys`),
+`schedutil` `rate_limit_us=10000`, and `rodata=noalias` / `psi=0` /
+`loglevel=5` / `log_buf_len=1M` / `CMA=64 MiB` all work natively in the kernel
+— no userspace workarounds are needed for new builds.
 
 If you are upgrading from an older postmarketOS/Nura image, make sure the
 legacy `msm-fb-refresher` service is stopped and removed (`rc-update del
@@ -123,6 +124,7 @@ available for older kernel builds.
   or run `echo 0 | sudo tee /sys/class/graphics/fb0/blank` to wake it back up
   with `DISPLAY_ON` (`0x29`). Adjust panel brightness via
   `/sys/class/backlight/panel/brightness` (`0`–`2520`).
+- **Diagnostics & cmdline**: the kernel boots with `loglevel=5 log_buf_len=1M rodata=noalias psi=0` (`CONFIG_CMA_SIZE_MBYTES=64`) and exposes an 8-entry lockless per-CPU ringbuf at `/proc/m1_tlb_conflicts` for M1 TLB-conflict telemetry.
 - **Avoid holding keys during boot**: holding Volume Up drops Nura's initramfs
   into the USB telnet debug shell.
 

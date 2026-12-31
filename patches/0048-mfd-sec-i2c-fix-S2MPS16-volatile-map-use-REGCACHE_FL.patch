@@ -1,0 +1,59 @@
+From 6bf6fbbe15a369a28a695da163e4b3f3dbc36308 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:52 +0200
+Subject: [PATCH 48/59] mfd: sec-i2c: fix S2MPS16 volatile map, use
+ REGCACHE_FLAT_S, cache CPU/GPU bucks
+
+---
+ drivers/mfd/sec-i2c.c | 28 ++++++++++++++++++++++++++--
+ 1 file changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/mfd/sec-i2c.c b/drivers/mfd/sec-i2c.c
+index 4f854fa76..1881fc0da 100644
+--- a/drivers/mfd/sec-i2c.c
++++ b/drivers/mfd/sec-i2c.c
+@@ -55,6 +55,30 @@ static bool s2mps11_volatile(struct device *dev, unsigned int reg)
+ 	}
+ }
+ 
++static bool s2mps16_volatile(struct device *dev, unsigned int reg)
++{
++	switch (reg) {
++	case S2MPS16_REG_INT1M:
++	case S2MPS16_REG_INT2M:
++	case S2MPS16_REG_INT3M:
++	case S2MPS16_REG_INT4M:
++	/*
++	 * CPU/GPU buck enable and vsel bytes are written only through this
++	 * regmap (no APM/firmware DVS in mainline), while the regulator core
++	 * reads them up to 5 times per DVFS voltage change.
++	 */
++	case S2MPS16_REG_B2CTRL1:
++	case S2MPS16_REG_B2CTRL2:
++	case S2MPS16_REG_B3CTRL1:
++	case S2MPS16_REG_B3CTRL2:
++	case S2MPS16_REG_B6CTRL1:
++	case S2MPS16_REG_B6CTRL3:
++		return false;
++	default:
++		return true;
++	}
++}
++
+ static bool s2mpu02_volatile(struct device *dev, unsigned int reg)
+ {
+ 	switch (reg) {
+@@ -135,8 +159,8 @@ static const struct regmap_config s2mps16_regmap_config = {
+ 	.val_bits = 8,
+ 
+ 	.max_register = S2MPS16_REG_VTH_OFFSET,
+-	.volatile_reg = s2mps11_volatile,
+-	.cache_type = REGCACHE_FLAT,
++	.volatile_reg = s2mps16_volatile,
++	.cache_type = REGCACHE_FLAT_S,
+ };
+ 
+ static const struct regmap_config s2mpu02_regmap_config = {
+-- 
+2.53.0
+

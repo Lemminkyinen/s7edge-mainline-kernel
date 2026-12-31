@@ -1,0 +1,27 @@
+From c9bbc3a8be661f1abf3b6976ff563333e05a1970 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 11:09:40 +0200
+Subject: [PATCH 59/59] arm64: configs: hero2lte: lower CONFIG_CMA_SIZE_MBYTES
+ from 256 to 64
+
+Only brcmfmac (common rings ~100 KiB plus 24 KiB per active flowring; theoretical cap 12 MiB at 512 flowrings) and UFS (~50-100 KiB UCDs) allocate >PAGE_SIZE from CMA on hero2lte; dwc3 and dw_mmc coherent allocations are <=PAGE_SIZE and bypass CMA. Lowering the reservation from 256 MiB to 64 MiB keeps generous headroom (matching arm64 defconfig's 32 MiB plus margin) while returning 192 MiB of <4 GiB DMA-addressable RAM from the movable-only CMA pool to general allocation.
+---
+ arch/arm64/configs/hero2lte.config | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/configs/hero2lte.config b/arch/arm64/configs/hero2lte.config
+index 7b00ed873..be50de1f7 100644
+--- a/arch/arm64/configs/hero2lte.config
++++ b/arch/arm64/configs/hero2lte.config
+@@ -160,7 +160,7 @@ CONFIG_IKCONFIG_PROC=y
+ CONFIG_DYNAMIC_DEBUG=y
+ CONFIG_NET_SCH_FQ_CODEL=y
+ CONFIG_NET_SCH_FQ=y
+-CONFIG_CMA_SIZE_MBYTES=256
++CONFIG_CMA_SIZE_MBYTES=64
+ 
+ # ---- not wired yet on the 8890: display driver,
+ # GPU (Mali-T880 / panfrost), Wi-Fi, modem, audio, touch (S6SA552)
+-- 
+2.53.0
+

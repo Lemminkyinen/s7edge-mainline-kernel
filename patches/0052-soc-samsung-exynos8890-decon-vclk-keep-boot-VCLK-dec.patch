@@ -1,0 +1,64 @@
+From 05c0fee4334e958697190988b62177e9ec4418b2 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:53 +0200
+Subject: [PATCH 52/59] soc: samsung: exynos8890-decon-vclk: keep boot VCLK
+ decision and cancel switch_work
+
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index d164b0118..da35811bf 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -122,6 +122,7 @@ struct decon_vclk {
+ 	bool panel_on;
+ 	bool aor_dirty;
+ 	bool vclk_switched;
++	bool vclk_keep_boot;
+ };
+ 
+ static DEFINE_MUTEX(decon_panel_lock);
+@@ -273,6 +274,7 @@ static void decon_panel_off_locked(struct decon_vclk *dv)
+ 	usleep_range(20000, 21000);
+ 	dv->panel_on = false;
+ 	cancel_delayed_work(&dv->watch);
++	cancel_delayed_work(&dv->switch_work);
+ }
+ 
+ static void decon_panel_on_locked(struct decon_vclk *dv)
+@@ -296,8 +298,9 @@ static void decon_panel_on_locked(struct decon_vclk *dv)
+ 	dv->frame = readl(dv->regs + DECON_FRAME_ID);
+ 	if (dv->vclk_switched)
+ 		schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
+-	else
+-		schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(5000));
++	else if (!dv->vclk_keep_boot)
++		schedule_delayed_work(&dv->switch_work,
++				      msecs_to_jiffies(dv->switch_delay_ms));
+ }
+ 
+ static void panel_sleep_cycle(struct decon_vclk *dv)
+@@ -381,6 +384,7 @@ static void decon_vclk_switch(struct work_struct *work)
+ 	if (frames >= 9) {
+ 		dev_info(dev, "already at %u frames in 200 ms; keeping bootloader VCLK\n",
+ 			 frames);
++		dv->vclk_keep_boot = true;
+ 		mutex_unlock(&decon_panel_lock);
+ 		return;
+ 	}
+@@ -538,7 +542,9 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	 * that already runs at 60 Hz (TE drops to 30 Hz or stops) in some boots.
+ 	 * What isn't known; nothing trips it afterwards, so wait until then.
+ 	 */
+-	of_property_read_u32(dev->of_node, "samsung,switch-delay-ms", &dv->switch_delay_ms);
++	if (of_property_read_u32(dev->of_node, "samsung,switch-delay-ms",
++				 &dv->switch_delay_ms))
++		dv->switch_delay_ms = 30000;
+ 	schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(dv->switch_delay_ms));
+ 	return 0;
+ }
+-- 
+2.53.0
+

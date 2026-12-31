@@ -1,0 +1,170 @@
+From fa0815a5e33cb46008c3f4034cf45b4fdb674d23 Mon Sep 17 00:00:00 2001
+From: s7edge-kernel <s7edge-kernel@localhost>
+Date: Thu, 31 Dec 2026 10:26:54 +0200
+Subject: [PATCH 56/59] arm64: mm: add lockless 8-entry per-CPU ringbuf to
+ /proc/m1_tlb_conflicts
+
+---
+ arch/arm64/mm/fault.c | 93 ++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 82 insertions(+), 11 deletions(-)
+
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+index 4c8680e13..fa9ef9686 100644
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -22,8 +22,10 @@
+ #include <linux/kprobes.h>
+ #include <linux/panic.h>
+ #include <linux/percpu.h>
++#ifdef CONFIG_PROC_FS
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#endif
+ #include <linux/uaccess.h>
+ #include <linux/page-flags.h>
+ #include <linux/sched/signal.h>
+@@ -893,6 +895,17 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
+  * here to mirror downstream behaviour exactly.
+  */
+ #define M1_TLB_CONFLICT_MAX_RETRIES	16
++#define M1_TLB_CONFLICT_RING_SIZE	8
++
++struct m1_tlb_conflict_event {
++	unsigned long seq;	/* odd while writing (2*n-1), even committed (2*n) */
++	unsigned long far;
++	unsigned long esr;
++	unsigned long pc;
++	unsigned long mm;
++	unsigned int count;
++	unsigned int is_user;
++};
+ 
+ struct m1_tlb_conflict_state {
+ 	unsigned long mm;
+@@ -902,7 +915,8 @@ struct m1_tlb_conflict_state {
+ 	unsigned long last_jiffies;
+ 	unsigned long total;
+ 	unsigned int count;
+-};
++	struct m1_tlb_conflict_event ring[M1_TLB_CONFLICT_RING_SIZE];
++} __aligned(64);
+ 
+ static DEFINE_PER_CPU(struct m1_tlb_conflict_state, m1_tlb_conflict_state);
+ 
+@@ -910,18 +924,21 @@ static int do_tlb_conflict(unsigned long far, unsigned long esr,
+ 			   struct pt_regs *regs)
+ {
+ 	struct m1_tlb_conflict_state *st;
+-	unsigned long flags, mm_key;
++	struct m1_tlb_conflict_event *e;
++	unsigned long flags, mm_key, n;
+ 	unsigned int count;
+-	bool is_user = user_mode(regs);
+-
+-	mm_key = is_user ? (unsigned long)current->mm : 0;
++	int cpu;
++	bool is_user;
+ 
+ 	local_irq_save(flags);
++	cpu = raw_smp_processor_id();
+ 	st = raw_cpu_ptr(&m1_tlb_conflict_state);
+-	st->total++;
+-	st->esr = esr;
++	is_user = user_mode(regs);
++	mm_key = is_user ? (unsigned long)current->mm : 0;
++
+ 	if (st->mm == mm_key && st->far == far && st->pc == regs->pc &&
+-	    !time_after(jiffies, st->last_jiffies + HZ)) {
++	    st->esr == esr &&
++	    jiffies - st->last_jiffies <= 2) {
+ 		count = ++st->count;
+ 	} else {
+ 		st->mm = mm_key;
+@@ -929,20 +946,37 @@ static int do_tlb_conflict(unsigned long far, unsigned long esr,
+ 		st->pc = regs->pc;
+ 		count = st->count = 1;
+ 	}
++	st->esr = esr;
+ 	st->last_jiffies = jiffies;
++
++	/*
++	 * Lockless per-CPU ring: reserve slot via monotonic total while IRQs
++	 * and preemption are disabled; nested aborts take a distinct slot.
++	 */
++	n = ++st->total;
++	e = &st->ring[(n - 1) & (M1_TLB_CONFLICT_RING_SIZE - 1)];
++	WRITE_ONCE(e->seq, 2 * n - 1);
++	smp_wmb();
++	WRITE_ONCE(e->far, far);
++	WRITE_ONCE(e->esr, esr);
++	WRITE_ONCE(e->pc, regs->pc);
++	WRITE_ONCE(e->mm, mm_key);
++	WRITE_ONCE(e->count, count);
++	WRITE_ONCE(e->is_user, is_user ? 1U : 0U);
++	smp_store_release(&e->seq, 2 * n);
++
+ 	if (count >= M1_TLB_CONFLICT_MAX_RETRIES) {
+ 		if (is_user) {
+ 			st->count = 0;
+ 			local_irq_restore(flags);
+ 			pr_err_ratelimited(
+ 				"M1 TLB conflict abort loop in EL0 on CPU%d: far=%#lx esr=%#lx pc=%#llx retries=%u\n",
+-				raw_smp_processor_id(), far, esr, regs->pc,
+-				count);
++				cpu, far, esr, regs->pc, count);
+ 			return 1;
+ 		}
+ 		local_irq_restore(flags);
+ 		panic("M1 TLB conflict abort stuck on CPU%d: far=%#lx esr=%#lx pc=%#llx retries=%u\n",
+-		      raw_smp_processor_id(), far, esr, regs->pc, count);
++		      cpu, far, esr, regs->pc, count);
+ 	}
+ 
+ 	/* Keep IRQs/preemption disabled until local TLBI completes. */
+@@ -976,6 +1010,43 @@ static int m1_tlb_conflicts_show(struct seq_file *m, void *v)
+ 		total += c;
+ 	}
+ 	seq_printf(m, "total %lu\n", total);
++
++	/* Append last 8 ring records per CPU; keep lines above unchanged. */
++	for_each_possible_cpu(cpu) {
++		struct m1_tlb_conflict_state *st =
++			per_cpu_ptr(&m1_tlb_conflict_state, cpu);
++		unsigned long t = READ_ONCE(st->total);
++		unsigned int k;
++
++		for (k = 0; k < M1_TLB_CONFLICT_RING_SIZE && k < t; k++) {
++			struct m1_tlb_conflict_event *e =
++				&st->ring[(t - 1 - k) &
++					  (M1_TLB_CONFLICT_RING_SIZE - 1)];
++			unsigned long s0, s1, far, esr, pc, mm;
++			unsigned int cnt, usr;
++			int tries;
++
++			for (tries = 0; tries < 3; tries++) {
++				s0 = smp_load_acquire(&e->seq);
++				if (!s0 || (s0 & 1))
++					break;
++				far = READ_ONCE(e->far);
++				esr = READ_ONCE(e->esr);
++				pc = READ_ONCE(e->pc);
++				mm = READ_ONCE(e->mm);
++				cnt = READ_ONCE(e->count);
++				usr = READ_ONCE(e->is_user);
++				smp_rmb();
++				s1 = READ_ONCE(e->seq);
++				if (s0 == s1) {
++					seq_printf(m, "ring cpu%d n=%lu mode=%s count=%u far=%#lx esr=%#lx pc=%#lx mm=%#lx\n",
++						   cpu, s0 >> 1, usr ? "el0" : "el1",
++						   cnt, far, esr, pc, mm);
++					break;
++				}
++			}
++		}
++	}
+ 	return 0;
+ }
+ 
+-- 
+2.53.0
+
